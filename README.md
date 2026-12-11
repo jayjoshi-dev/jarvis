@@ -6,7 +6,11 @@ browser, it thinks with [Claude Code](https://claude.com/claude-code)
 loud.
 
 - **Ears:** [whisper.cpp](https://github.com/ggml-org/whisper.cpp) transcribes locally. Your audio never leaves the machine.
-- **Voice:** [Piper](https://github.com/rhasspy/piper), a local neural voice. If Piper isn't set up, it falls back to the OS voice (macOS `say`, Windows SAPI, `espeak` on Linux).
+- **Voice:** two local neural engines you can switch between in the Voice panel, or by saying "switch to Kokoro":
+  - [Piper](https://github.com/rhasspy/piper): fastest (about 0.1s a sentence), a little robotic.
+  - [Kokoro](https://github.com/thewh1teagle/kokoro-onnx): more natural, about 0.5s a sentence. Replies are spoken sentence by sentence so it still starts quickly. Optional, about 340MB.
+
+  If neither is set up, it falls back to the OS voice (macOS `say`, Windows SAPI, `espeak` on Linux).
 - **Brain:** Claude Code, with a fixed set of tools per turn. Each switch in the UI turns on a named group of tools ("connectors"), so you control what it can reach.
 - **Memory:** the conversation is kept in Claude Code's session store and survives restarts. Long-term notes go in `state/memory.md`.
 - **Brain graph:** a force-directed graph of any folder you point it at (notes, code, links, imports).
@@ -61,6 +65,7 @@ starts it at login.
 | `JARVIS_VOICE` | `en_GB-alan-medium` (`Daniel` on macOS) | Piper voice name, or a macOS `say` voice |
 | `JARVIS_PORT` | `8787` | Console port |
 | `JARVIS_WHISPER_MODEL` | `base.en` | Model for setup to download (`tiny.en`, `base.en`, `small.en`, ...) |
+| `JARVIS_KOKORO` | `0` | Set to `1` to have setup install Kokoro too |
 | `JARVIS_PIPER_VOICE` | `en_GB-alan-medium` | Voice for setup to download ([browse voices](https://huggingface.co/rhasspy/piper-voices)) |
 
 ## Connectors

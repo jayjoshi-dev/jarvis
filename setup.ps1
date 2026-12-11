@@ -6,7 +6,7 @@
 # ffmpeg via winget, if you let it):
 #   bin\            whisper.cpp prebuilt binaries (speech-to-text)
 #   state\models\   whisper model + Piper voice
-#   state\tts-venv\ Python venv with piper-tts (neural text-to-speech)
+#   state\tts-venv\ Python venv with piper-tts (and kokoro-onnx with JARVIS_KOKORO=1)
 
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
@@ -92,6 +92,20 @@ foreach ($ext in @(".onnx", ".onnx.json")) {
   if (-not (Test-Path $out)) {
     Say "downloading voice $Voice$ext"
     Invoke-WebRequest "$base$ext" -OutFile $out
+  }
+}
+
+# Kokoro: optional, more natural voice (~340MB).  $env:JARVIS_KOKORO=1; .\setup.ps1
+if ($env:JARVIS_KOKORO -eq "1") {
+  Say "installing kokoro-onnx"
+  & state\tts-venv\Scripts\python.exe -m pip install --quiet kokoro-onnx
+  $kb = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
+  if (-not (Test-Path state\models\kokoro.onnx)) {
+    Say "downloading Kokoro model"
+    Invoke-WebRequest "$kb/kokoro-v1.0.onnx" -OutFile state\models\kokoro.onnx
+  }
+  if (-not (Test-Path state\models\kokoro-voices.bin)) {
+    Invoke-WebRequest "$kb/voices-v1.0.bin" -OutFile state\models\kokoro-voices.bin
   }
 }
 

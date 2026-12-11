@@ -41,7 +41,7 @@ stop_all() {
   fi
   # the server shuts its children down on SIGTERM; sweep anything left over
   pkill -f "$DIR/server.py" 2>/dev/null || true
-  pkill -f "$DIR/piperd.py" 2>/dev/null || true
+  pkill -f "$DIR/ttsd.py" 2>/dev/null || true
   for p in $PORTS; do
     lsof -ti "tcp:$p" 2>/dev/null | xargs -r kill -9 2>/dev/null || true
   done

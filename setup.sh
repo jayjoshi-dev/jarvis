@@ -6,7 +6,7 @@
 #
 # Installs into this folder:
 #   state/models/    whisper model + Piper voice
-#   state/tts-venv/  Python venv with piper-tts (neural text-to-speech)
+#   state/tts-venv/  Python venv with piper-tts (and kokoro-onnx with JARVIS_KOKORO=1)
 # and, through your package manager, ffmpeg and whisper.cpp.
 
 set -eu
@@ -53,6 +53,15 @@ for ext in .onnx .onnx.json; do
   out="state/models/$VOICE$ext"
   [ -f "$out" ] || { say "downloading voice $VOICE$ext"; curl -fL -o "$out" "$base$ext"; }
 done
+
+# Kokoro: optional, more natural voice (~340MB). JARVIS_KOKORO=1 ./setup.sh
+if [ "${JARVIS_KOKORO:-0}" = 1 ]; then
+  say "installing kokoro-onnx"
+  state/tts-venv/bin/python -m pip install --quiet kokoro-onnx
+  kb="https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
+  [ -f state/models/kokoro.onnx ] || { say "downloading Kokoro model"; curl -fL -o state/models/kokoro.onnx "$kb/kokoro-v1.0.onnx"; }
+  [ -f state/models/kokoro-voices.bin ] || curl -fL -o state/models/kokoro-voices.bin "$kb/voices-v1.0.bin"
+fi
 
 chmod +x jarvis.sh chromectl mailctl 2>/dev/null || true
 echo

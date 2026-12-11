@@ -111,6 +111,8 @@ def parse_voice_command(text):
         parts = pv.split("-")
         if len(parts) >= 2:
             named.setdefault(parts[1].lower().replace("_", " "), pv)
+    for kv in tts_voices().get("kokoro", []):
+        named.setdefault(kv.split("_", 1)[-1], kv)
     # longest name first so "Tara" cannot shadow a longer match
     for key in sorted(named, key=len, reverse=True):
         if re.search(r"\b" + re.escape(key) + r"\b", t, re.I):
@@ -211,6 +213,44 @@ MAIL_PERSONA = (
 )
 if IS_MAC:
     PERSONA += MAIL_PERSONA
+PERSONA += (
+    " The person watches a holographic screen next to you. When they ask about "
+    "something visual -- a person, place, animal, object, artwork, building, "
+    "event, or anything you would show in a documentary -- begin your reply "
+    "with [[show: Article Title]], where Article Title is the exact English "
+    "Wikipedia article for it, e.g. [[show: Aurora]] or [[show: Great Pyramid "
+    "of Giza]]. At most two tags, and only for new subjects. The tag puts "
+    "photos on their screen and is never read aloud; never mention it."
+)
+
+
+class ShowTags:
+    """Pull [[show: topic]] tags out of the streamed reply.
+
+    Tags can arrive split across deltas, so an unclosed "[[" is held back
+    until it either closes or clearly isn't a tag."""
+    TAG = re.compile(r"\[\[\s*show\s*:\s*([^\]]{1,80})\]\]\s*", re.I)
+
+    def __init__(self, out):
+        self.buf, self.out = "", out
+
+    def feed(self, chunk):
+        self.buf += chunk
+        while (m := self.TAG.search(self.buf)):
+            self.out.put(("visual", {"q": m.group(1).strip()}))
+            self.buf = self.buf[:m.start()] + self.buf[m.end():]
+        i = self.buf.rfind("[[")
+        if i == -1 and self.buf.endswith("["):
+            i = len(self.buf) - 1
+        if i != -1 and "]]" not in self.buf[i:] and len(self.buf) - i < 100:
+            ready, self.buf = self.buf[:i], self.buf[i:]
+        else:
+            ready, self.buf = self.buf, ""
+        return ready
+
+    def flush(self):
+        rest, self.buf = self.buf, ""
+        return rest
 
 # A connector is a named bundle of Claude Code tools. Flipping one in the UI
 # literally changes what the agent is allowed to reach for on the next turn.
@@ -596,6 +636,18 @@ def session_id():
     return sid, started
 
 
+def new_session():
+    sid = str(uuid.uuid4())
+    save_json(SESSION_FILE, {"id": sid, "turns": 0})
+    return sid
+
+
+def session_exists(sid):
+    """Claude Code prunes old transcripts; resuming a pruned one fails outright."""
+    home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    return any((home / "projects").glob(f"*/{sid}.jsonl"))
+
+
 def bump_session():
     data = load_json(SESSION_FILE, {})
     data["turns"] = data.get("turns", 0) + 1
@@ -739,6 +791,17 @@ def handle_whatsapp_command(text, out: queue.Queue):
     return True
 
 
+KOKORO_VOICE = re.compile(r"^[ab][fm]_[a-z]+$")
+ENGINE_CMD = re.compile(
+    r"^\W*(?:jarvis[,\s]*)?(?:please\s+)?(?:can you\s+)?"
+    r"(?:switch|change|set|use|go|flip|move)\b.{0,30}?\b(piper|kokoro)\b.{0,20}$", re.I)
+
+
+def parse_engine_command(text):
+    m = ENGINE_CMD.match((text or "").strip())
+    return m.group(1).lower() if m and len(text) < 90 else None
+
+
 def handle_local_command(text, out: queue.Queue):
     """Commands Jarvis answers itself, with no round trip to the model."""
     if handle_node_command(text, out):
@@ -747,8 +810,32 @@ def handle_local_command(text, out: queue.Queue):
     if handle_whatsapp_command(text, out):
         return True
 
+    eng = parse_engine_command(text)
+    if eng:
+        e = ENGINES[eng]
+        if current_engine() == eng:
+            reply = f"Already using {e['say']}."
+        else:
+            set_tts_conf(engine=eng)
+            reply = f"Switched to {e['say']} — {e['note']}."
+        out.put(("engine", {"engine": eng}))
+        out.put(("log", {"kind": "ok", "message": f"Speech engine → <b>{e['say']}</b>"}))
+        out.put(("final", {"text": reply, "seconds": 0.0, "local": True}))
+        out.put(("done", {}))
+        return True
+
     vname = parse_voice_command(text)
+    if vname and KOKORO_VOICE.match(vname):
+        set_tts_conf(engine="kokoro", kokoro_voice=vname)
+        out.put(("engine", {"engine": "kokoro", "voice": vname}))
+        out.put(("log", {"kind": "ok", "message": f"Voice → <b>{vname}</b> (Kokoro)"}))
+        out.put(("final", {"text": f"Voice changed to {vname.split('_', 1)[1].title()}.",
+                           "seconds": 0.0, "local": True}))
+        out.put(("done", {}))
+        return True
     if vname:
+        if vname.startswith("en_"):
+            set_tts_conf(engine="piper")
         global VOICE
         if current_voice().lower() == vname.lower():
             reply = f"Already speaking as {vname}."
@@ -873,12 +960,15 @@ class Filler:
         self.done.set()
 
 
-def run_claude(prompt, out: queue.Queue, stop: threading.Event, speak_on=True):
+def run_claude(prompt, out: queue.Queue, stop: threading.Event, speak_on=True, retry=True):
     """Spawn `claude -p`, translate its NDJSON into UI events on `out`."""
-    if handle_local_command(prompt, out):
+    if retry and handle_local_command(prompt, out):
         return
 
     sid, turns = session_id()
+    if turns > 0 and not session_exists(sid):
+        sid, turns = new_session(), 0
+        out.put(("log", {"kind": "sys", "message": "Previous conversation expired — started a new one"}))
     cmd = [
         CLAUDE, "-p", prompt,
         "--output-format", "stream-json",
@@ -920,10 +1010,14 @@ def run_claude(prompt, out: queue.Queue, stop: threading.Event, speak_on=True):
         return
 
     answer = []
+    tags = ShowTags(out)
+    lost = threading.Event()
 
     def pump_stderr():
         for line in proc.stderr:
             line = line.strip()
+            if "No conversation found" in line:
+                lost.set()
             if line:
                 out.put(("log", {"kind": "err", "message": line[:240]}))
 
@@ -950,7 +1044,9 @@ def run_claude(prompt, out: queue.Queue, stop: threading.Event, speak_on=True):
                 if e.get("type") == "content_block_delta":
                     d = e.get("delta", {})
                     if d.get("type") == "text_delta":
-                        chunk = d.get("text", "")
+                        chunk = tags.feed(d.get("text", ""))
+                        if not chunk:
+                            continue
                         if not answer:
                             filler.stop()        # the reply is arriving
                         answer.append(chunk)
@@ -975,7 +1071,8 @@ def run_claude(prompt, out: queue.Queue, stop: threading.Event, speak_on=True):
                         hint = (inp.get("command") or inp.get("query")
                                 or inp.get("url") or inp.get("file_path")
                                 or inp.get("pattern") or "")
-                        out.put(("tool", {"name": name, "detail": str(hint)[:120]}))
+                        out.put(("tool", {"name": name, "detail": str(hint)[:300],
+                                          "id": block.get("id")}))
                         filler.on_tool(name, str(hint))
                         made = note_activity(name, str(hint))
                         if made:
@@ -990,6 +1087,9 @@ def run_claude(prompt, out: queue.Queue, stop: threading.Event, speak_on=True):
                             body = " ".join(b.get("text", "") for b in body if isinstance(b, dict))
                         n = len(str(body or ""))
                         out.put(("log", {"kind": "ok", "message": f"Tool returned {n} chars"}))
+                        out.put(("toolresult", {"id": block.get("tool_use_id"),
+                                                "text": str(body or "")[:6000],
+                                                "error": bool(block.get("is_error"))}))
 
             elif kind == "rate_limit_event":
                 info = ev.get("rate_limit_info", {})
@@ -1020,7 +1120,12 @@ def run_claude(prompt, out: queue.Queue, stop: threading.Event, speak_on=True):
             pass
 
     filler.stop()
+    answer.append(tags.flush())
     text = "".join(answer).strip()
+    if not text and lost.is_set() and retry:
+        new_session()
+        out.put(("log", {"kind": "sys", "message": "Conversation not found — retrying in a new one"}))
+        return run_claude(prompt, out, stop, speak_on, retry=False)
     if text:
         bump_session()
     out.put(("final", {"text": text, "seconds": round(time.monotonic() - t0, 1)}))
@@ -1031,75 +1136,171 @@ def run_claude(prompt, out: queue.Queue, stop: threading.Event, speak_on=True):
 
 _say_proc = None
 _say_lock = threading.Lock()
+_say_gen = 0          # bumped on every new utterance and on hush; stale workers bail
 
-# Piper: neural, local, and fast enough to be real-time (RTF ~0.05 on M2).
-# macOS `say` stays as the fallback when piperd is not up.
-PIPER_PORT = 8789
-PIPERD = ROOT / "piperd.py"
+# ttsd serves two local neural engines (see ttsd.py). Piper is near-instant;
+# Kokoro sounds more natural but takes ~0.5s a sentence, so it is spoken
+# sentence by sentence: the first one plays while the next is synthesised.
+# The OS voice stays as the fallback when ttsd is not up.
+TTS_PORT = 8789
+TTSD = ROOT / "ttsd.py"
 VENV_PY = STATE / "tts-venv" / ("Scripts/python.exe" if IS_WIN else "bin/python")
-_piper_proc = None
+ENGINE_FILE = STATE / "engine.json"
+ENGINES = {
+    "piper":  {"say": "Piper",  "note": "fastest, a little robotic"},
+    "kokoro": {"say": "Kokoro", "note": "most natural, half a second slower"},
+}
+KOKORO_DEFAULT = "bm_george"
+_tts_proc = None
 
 
-def start_piper():
-    global _piper_proc
-    if not (VENV_PY.exists() and PIPERD.exists()):
+def voice_label(name):
+    """bm_george -> George, en_GB-alan-medium -> Alan, Daniel -> Daniel."""
+    if KOKORO_VOICE.match(name):
+        return name.split("_", 1)[1].title()
+    if name.startswith("en_") and "-" in name:
+        return name.split("-")[1].replace("_", " ").title()
+    return name
+
+
+def tts_conf():
+    return {"engine": "piper", "kokoro_voice": KOKORO_DEFAULT, **load_json(ENGINE_FILE, {})}
+
+
+def set_tts_conf(**kw):
+    save_json(ENGINE_FILE, {**tts_conf(), **kw})
+
+
+def current_engine():
+    e = tts_conf()["engine"]
+    return e if e in ENGINES else "piper"
+
+
+def start_tts():
+    global _tts_proc
+    if not (VENV_PY.exists() and TTSD.exists()):
         return False
-    if not list((STATE / "models").glob("*.onnx.json")):
+    models = STATE / "models"
+    if not (list(models.glob("*.onnx.json")) or (models / "kokoro.onnx").exists()):
         return False
+    args = [str(VENV_PY), str(TTSD)] + (["--warm", "kokoro"] if current_engine() == "kokoro" else [])
     try:
-        _piper_proc = subprocess.Popen(
-            [str(VENV_PY), str(PIPERD)], cwd=str(ROOT),
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _tts_proc = subprocess.Popen(args, cwd=str(ROOT),
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception:
         return False
     import socket
-    for _ in range(80):
+    for _ in range(120):
         time.sleep(0.25)
-        if _piper_proc.poll() is not None:
+        if _tts_proc.poll() is not None:
             return False
         with socket.socket() as sk:
             sk.settimeout(0.2)
-            if sk.connect_ex(("127.0.0.1", PIPER_PORT)) == 0:
+            if sk.connect_ex(("127.0.0.1", TTS_PORT)) == 0:
                 return True
     return False
 
 
-def piper_voices():
+def tts_up():
+    return bool(_tts_proc) and _tts_proc.poll() is None
+
+
+_voices_cache = {"at": 0, "data": {"piper": [], "kokoro": []}}
+
+
+def tts_voices():
+    """{"piper": [...], "kokoro": [...]} — cached briefly, it's asked for a lot."""
+    if not tts_up():
+        return {"piper": [], "kokoro": []}
+    if time.monotonic() - _voices_cache["at"] < 30:
+        return _voices_cache["data"]
     import urllib.request
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{PIPER_PORT}/voices", timeout=3) as r:
-            return json.load(r).get("voices", [])
+        with urllib.request.urlopen(f"http://127.0.0.1:{TTS_PORT}/voices", timeout=5) as r:
+            data = json.load(r)
+        _voices_cache.update(at=time.monotonic(), data=data)
+        return data
     except Exception:
-        return []
+        return _voices_cache["data"]
 
 
-def piper_say(text, vname):
-    """Synthesize with piperd and play it. True if it handled the request."""
-    global _say_proc
-    if not _piper_proc or _piper_proc.poll() is not None:
-        return False
+def piper_voices():
+    return tts_voices().get("piper", [])
+
+
+def tts_wav(text, engine, voice):
     import urllib.request
-    body = json.dumps({"text": text, "voice": vname}).encode()
-    req = urllib.request.Request(f"http://127.0.0.1:{PIPER_PORT}/say", data=body,
+    body = json.dumps({"text": text, "engine": engine, "voice": voice}).encode()
+    req = urllib.request.Request(f"http://127.0.0.1:{TTS_PORT}/say", data=body,
                                  headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=90) as r:
-            wav = r.read()
+            return r.read()
     except Exception:
+        return None
+
+
+def sentences(text):
+    """Split for streaming. The first chunk is kept short so speech starts
+    fast; later ones are glued into longer pieces, synthesised while the
+    previous one plays."""
+    parts = [p for p in re.split(r"(?<=[.!?;:])\s+", text) if p.strip()]
+    if not parts:
+        return [text]
+    head, rest = parts[0], parts[1:]
+    if len(head) > 70 and "," in head[15:]:     # long opener: break at a comma
+        cut = head.index(",", 15) + 1
+        head, rest = head[:cut], [head[cut:].strip()] + rest
+    out = [head]
+    for p in rest:
+        if len(out) > 1 and len(out[-1]) < 40:
+            out[-1] += " " + p
+        else:
+            out.append(p)
+    return out
+
+
+def neural_say(text, engine, voice):
+    """Synthesise and play through ttsd. False if ttsd can't do it at all."""
+    global _say_gen, _say_proc
+    if not tts_up():
         return False
-    out = STATE / "tmp"
-    out.mkdir(exist_ok=True)
-    f = out / "say.wav"
+    chunks = sentences(text) if engine == "kokoro" else [text]
     with _say_lock:
+        _say_gen += 1
+        gen = _say_gen
         if _say_proc and _say_proc.poll() is None:
             _say_proc.terminate()
-            _say_proc.wait(timeout=2)    # Windows keeps the file locked while playing
-        try:
-            f.write_bytes(wav)
-            _say_proc = play_wav(f)
-        except (OSError, subprocess.TimeoutExpired):
-            return False
-    return _say_proc is not None
+    first = tts_wav(chunks[0], engine, voice)
+    if first is None:
+        return False
+
+    def run(wav):
+        global _say_proc
+        tmp = STATE / "tmp"
+        tmp.mkdir(exist_ok=True)
+        for i in range(len(chunks)):
+            # alternate files: Windows locks the one that is still playing
+            f = tmp / f"say-{i % 2}.wav"
+            with _say_lock:
+                if gen != _say_gen:
+                    return
+                try:
+                    f.write_bytes(wav)
+                    _say_proc = play_wav(f)
+                except OSError:
+                    return
+                proc = _say_proc
+            if not proc:
+                return
+            nxt = tts_wav(chunks[i + 1], engine, voice) if i + 1 < len(chunks) else None
+            proc.wait()
+            if nxt is None:
+                return
+            wav = nxt
+
+    threading.Thread(target=run, args=(first,), daemon=True).start()
+    return True
 
 
 def play_wav(f):
@@ -1138,22 +1339,26 @@ def system_say_ready():
 
 
 def speak(text):
-    global _say_proc
-    clean = re.sub(r"[*_`#\[\]()]", "", text).strip()
+    global _say_proc, _say_gen
+    clean = re.sub(r"[*_`#\[\]()]", "", text).strip()[:1500]
     if not clean:
         return
     v = current_voice()
-    if v.startswith("en_") and piper_say(clean[:1500], v):
+    engine = current_engine()
+    if engine == "kokoro" and neural_say(clean, "kokoro", tts_conf()["kokoro_voice"]):
+        return
+    if v.startswith("en_") and neural_say(clean, "piper", v):
         return
     make = system_say_cmd(v if not v.startswith("en_") else "Daniel")
     if not make:
         return
     with _say_lock:
+        _say_gen += 1
         if _say_proc and _say_proc.poll() is None:
             _say_proc.terminate()
         try:
             _say_proc = subprocess.Popen(
-                make(clean[:1500]), env={**os.environ, "JARVIS_TEXT": clean[:1500]},
+                make(clean), env={**os.environ, "JARVIS_TEXT": clean},
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
         except FileNotFoundError:
@@ -1161,8 +1366,9 @@ def speak(text):
 
 
 def hush():
-    global _say_proc
+    global _say_proc, _say_gen
     with _say_lock:
+        _say_gen += 1
         if _say_proc and _say_proc.poll() is None:
             _say_proc.terminate()
 
@@ -1312,6 +1518,99 @@ def transcribe(audio_bytes, suffix=".webm"):
     return text, None
 
 
+# ------------------------------------------------------------------ visuals
+# Photos for the holographic windows: Wikipedia for a summary and lead image,
+# Wikimedia Commons for more photos. Both are free and need no key.
+
+_visual_cache = {}
+WIKI_UA = {"User-Agent": "Jarvis/1.0 (https://github.com/jayjoshi-dev/jarvis)"}
+
+
+def _wm(host, params):
+    import urllib.parse
+    import urllib.request
+    q = urllib.parse.urlencode({"action": "query", "format": "json", "formatversion": "2", **params})
+    req = urllib.request.Request(f"https://{host}/w/api.php?{q}", headers=WIKI_UA)
+    try:
+        with urllib.request.urlopen(req, timeout=8) as r:
+            return json.load(r).get("query", {}).get("pages", [])
+    except Exception:
+        return []
+
+
+def visual(q):
+    q = q.strip()[:80]
+    if q.lower() in _visual_cache:
+        return _visual_cache[q.lower()]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(2) as ex:
+        wf = ex.submit(_wm, "en.wikipedia.org", {
+            "generator": "search", "gsrsearch": q, "gsrlimit": "8",
+            "prop": "pageimages|extracts|info|pageprops", "inprop": "url", "piprop": "thumbnail",
+            "pithumbsize": "800", "exintro": "1", "explaintext": "1", "exsentences": "3",
+            "ppprop": "disambiguation"})
+        cf = ex.submit(_wm, "commons.wikimedia.org", {
+            "generator": "search", "gsrsearch": f"{q} filetype:bitmap", "gsrnamespace": "6",
+            "gsrlimit": "12", "prop": "imageinfo", "iiprop": "url", "iiurlwidth": "480"})
+        wiki, commons = wf.result(), cf.result()
+    # search ranking alone can be odd ("northern lights" -> Cairngorms), so
+    # prefer articles whose title or summary actually contains the topic
+    ql = q.lower()
+
+    def score(p):
+        t, ex = p.get("title", "").lower(), p.get("extract", "").lower()
+        s = 4 * (t == ql) + 3 * (ql in ex[:400])
+        return (-s, p.get("index", 99))
+    wiki = [p for p in sorted(wiki, key=score)
+            if "disambiguation" not in p.get("pageprops", {})
+            and "disambiguation" not in p.get("title", "").lower()]
+    # an article titled exactly like the topic beats whatever search ranks first
+    exact = _wm("en.wikipedia.org", {
+        "titles": q, "redirects": "1", "prop": "pageimages|extracts|info|pageprops",
+        "inprop": "url", "piprop": "thumbnail", "pithumbsize": "800", "exintro": "1",
+        "explaintext": "1", "exsentences": "3", "ppprop": "disambiguation"})
+    exact = [p for p in exact if not p.get("missing") and "disambiguation" not in p.get("pageprops", {})]
+    if exact:
+        wiki = exact + [p for p in wiki if p.get("title") != exact[0].get("title")]
+    photos = []
+    lead = wiki[0] if wiki else {}
+    if lead.get("thumbnail"):
+        photos.append({"title": lead["title"], "thumb": lead["thumbnail"]["source"],
+                       "page": lead.get("fullurl")})
+    # the article's own gallery, in page order; Commons search fills in
+    if lead:
+        import urllib.parse
+        import urllib.request
+        url = ("https://en.wikipedia.org/api/rest_v1/page/media-list/"
+               + urllib.parse.quote(lead["title"].replace(" ", "_"), safe=""))
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=WIKI_UA), timeout=8) as r:
+                items = json.load(r).get("items", [])
+        except Exception:
+            items = []
+        for it in items:
+            src = (it.get("srcset") or [{}])[0].get("src", "")
+            name = it.get("title", "")
+            if (it.get("type") != "image" or not it.get("showInGallery") or not src
+                    or name.lower().endswith(".svg")
+                    or re.search(r"location|distribution|range|map\b|locator", name, re.I)):
+                continue
+            photos.append({"title": re.sub(r"^File:|\.\w+$", "", name).replace("_", " "),
+                           "thumb": "https:" + src if src.startswith("//") else src,
+                           "page": "https://en.wikipedia.org/wiki/" + urllib.parse.quote(name)})
+    for p in commons if len(photos) < 9 else []:
+        ii = (p.get("imageinfo") or [{}])[0]
+        if ii.get("thumburl"):
+            title = re.sub(r"^File:|\.\w+$", "", p.get("title", "")).replace("_", " ")
+            photos.append({"title": title, "thumb": ii["thumburl"],
+                           "page": ii.get("descriptionurl")})
+    data = {"q": q, "title": lead.get("title", q), "extract": lead.get("extract", ""),
+            "url": lead.get("fullurl"), "photos": photos[:12]}
+    if photos or lead:
+        _visual_cache[q.lower()] = data
+    return data
+
+
 # -------------------------------------------------------------------- http
 
 class Handler(BaseHTTPRequestHandler):
@@ -1378,6 +1677,22 @@ class Handler(BaseHTTPRequestHandler):
                      "icon": v["icon"], "on": k in on}
                     for k, v in CONNECTORS.items()
                 ],
+            })
+
+        if path == "/api/visual":
+            import urllib.parse as up
+            q = (up.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "").get("q") or [""])[0]
+            if not q.strip():
+                return self._json({"error": "no query"}, 400)
+            return self._json(visual(q))
+
+        if path == "/api/engine":
+            conf, vs = tts_conf(), tts_voices()
+            return self._json({
+                "engine": current_engine(), "up": tts_up(),
+                "engines": [{"id": k, **v, "ok": bool(vs.get(k))} for k, v in ENGINES.items()],
+                "piper_voice": current_voice(), "kokoro_voice": conf["kokoro_voice"],
+                "voices": vs,
             })
 
         if path == "/api/memory":
@@ -1470,6 +1785,21 @@ class Handler(BaseHTTPRequestHandler):
             speak(f"This is {nm}.")
             return self._json({"ok": True, "voice": nm})
 
+        if path == "/api/engine":
+            b = self._body()
+            eng, voice = b.get("engine") or current_engine(), b.get("voice")
+            if eng not in ENGINES:
+                return self._json({"error": "unknown engine"}, 400)
+            if eng == "kokoro":
+                set_tts_conf(engine=eng, **({"kokoro_voice": voice} if voice else {}))
+            else:
+                set_tts_conf(engine=eng)
+                if voice:
+                    set_voice(voice)
+            name = voice or (tts_conf()["kokoro_voice"] if eng == "kokoro" else current_voice())
+            speak(f"This is {voice_label(name)}, on {ENGINES[eng]['say']}.")
+            return self._json({"ok": True, "engine": eng})
+
         if path == "/api/model":
             global MODEL
             key = (self._body().get("id") or "").lower()
@@ -1487,8 +1817,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True, "root": str(p)})
 
         if path == "/api/reset":
-            sid = str(uuid.uuid4())
-            save_json(SESSION_FILE, {"id": sid, "turns": 0})
+            sid = new_session()
             return self._json({"ok": True, "session": sid[:8]})
 
         if path == "/api/ask":
@@ -1532,7 +1861,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def shutdown(*_):
     hush()
-    for pr in (_stt_proc, _piper_proc):
+    for pr in (_stt_proc, _tts_proc):
         if pr and pr.poll() is None:
             pr.terminate()
     sys.exit(0)
@@ -1562,7 +1891,7 @@ def main():
     VOICE = current_voice()
     sid, turns = session_id()
     warm = start_stt_server()
-    piper = start_piper()
+    piper = start_tts()
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"""
   JARVIS — local
@@ -1570,7 +1899,7 @@ def main():
   console   http://{HOST}:{PORT}
   brain     claude -p  ·  model: {MODEL}
   ears      {"whisper-server (warm)" if warm else "whisper-cli (cold)"} · {whisper_model().name if whisper_model() else "NO MODEL"}
-  voice     {"piper (neural, local)" if piper else "system voice"}  ·  {current_voice()}
+  voice     {current_engine() + " (neural, local)" if piper else "system voice"}  ·  {tts_conf()["kokoro_voice"] if current_engine() == "kokoro" else current_voice()}
   session   {sid[:8]}  ({turns} turns so far)
   live      {', '.join(enabled_connectors()) or 'nothing'}
 
@@ -1581,7 +1910,7 @@ def main():
     except KeyboardInterrupt:
         print("\n  shutting down\n")
         hush()
-        for pr in (_stt_proc, _piper_proc):
+        for pr in (_stt_proc, _tts_proc):
             if pr and pr.poll() is None:
                 pr.terminate()
         srv.shutdown()
