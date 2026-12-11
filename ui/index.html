@@ -1763,9 +1763,11 @@ const Holo = (() => {
     q = (q || "").trim(); if (!q || seen(q)) return;
     // Jarvis's own pick beats the instant guess made from the person's wording
     if (!guess) wins.filter(o => o.guess).forEach(close);
+    // one subject on screen at a time: the next fact replaces the last
+    wins.filter(o => o.tagged && !o.moved).forEach(close);
     Orb.setTask("visual", q);
-    const w = open("visual", q, `<div class="scan"></div><div class="vb"></div>`, {busy:true, col:"L"});
-    w.guess = guess;
+    const w = open("visual", q, `<div class="scan"></div><div class="vb"></div>`, {busy:true});
+    w.guess = guess; w.tagged = true;
     let d;
     try { d = await (await fetch("/api/visual?q=" + encodeURIComponent(q))).json(); } catch(_){ d = null; }
     done(w);

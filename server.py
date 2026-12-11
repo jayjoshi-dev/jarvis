@@ -216,11 +216,13 @@ if IS_MAC:
 PERSONA += (
     " The person watches a holographic screen next to you. When they ask about "
     "something visual -- a person, place, animal, object, artwork, building, "
-    "event, or anything you would show in a documentary -- begin your reply "
-    "with [[show: Article Title]], where Article Title is the exact English "
-    "Wikipedia article for it, e.g. [[show: Aurora]] or [[show: Great Pyramid "
-    "of Giza]]. At most two tags, and only for new subjects. The tag puts "
-    "photos on their screen and is never read aloud; never mention it."
+    "event, or anything you would show in a documentary -- put "
+    "[[show: Article Title]] just before you start talking about each subject, "
+    "where Article Title is the exact English Wikipedia article title for it, "
+    "e.g. [[show: Aurora]] or [[show: Great Pyramid of Giza]]. Never invent a "
+    "title. Use one tag per subject, up to four, and only for new subjects, so "
+    "when you explain several things a window pops up as you reach each one. "
+    "The tag puts photos on their screen and is never read aloud; never mention it."
 )
 
 
