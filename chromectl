@@ -1,0 +1,475 @@
+#!/usr/bin/env python3
+"""
+chromectl — a narrow, auditable browser surface for Jarvis.
+
+Drives the Chrome you already have open, over AppleScript. No extension,
+no remote debugging port, no CDP socket.
+
+  READ
+    chromectl tabs                 every open tab: window, index, title, url
+    chromectl find <text>          tabs whose title or url match
+    chromectl read [w i]           visible text of a tab
+    chromectl links [w i]          clickable things on the page
+
+  NAVIGATE
+    chromectl open <url>
+    chromectl activate <w> <i>     bring a tab to the front
+    chromectl close <w> <i>
+    chromectl reload|back|forward [w i]
+
+  ACT  (these operate the page AS YOU, in your logged-in session)
+    chromectl click <text> [w i]   click the first element matching text
+    chromectl scroll <dir|px> [w i]  up | down | top | bottom | <pixels>
+    chromectl type <text> [w i]    type into the focused field
+    chromectl press <key> [w i]    Enter | Escape | Tab | ArrowDown ...
+
+  WHATSAPP  (convenience over the above; selectors are Meta's and do change)
+    chromectl wa chats [n]         recent conversations
+    chromectl wa read <name>       messages in one conversation
+    chromectl wa send <name> <msg> type into that chat and press Enter
+
+Everything but `tabs`/`find` needs Chrome's JavaScript bridge:
+    Chrome > View > Developer > Allow JavaScript from Apple Events
+"""
+
+import json
+import subprocess
+import sys
+import time
+
+APP = "Google Chrome"
+SEP, REC = "\x1f", "\x1e"
+
+# WhatsApp Web's markup is obfuscated and Meta changes it without notice.
+# Keeping the selectors in one place means a break is a one-line fix.
+WA = {
+    "url": "web.whatsapp.com",
+    "search": '#side input[type="text"]',
+    "composer": 'div[role="textbox"][aria-label^="Type a message"]',
+    "chat_rows": "#pane-side [role='listitem'], #pane-side div[role='row']",
+    "messages": "div.message-in, div.message-out",
+}
+
+
+def osa(script, timeout=60):
+    try:
+        r = subprocess.run(["osascript", "-e", script],
+                           capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, "Chrome did not respond in time"
+    if r.returncode != 0:
+        err = (r.stderr or "").strip()
+        if "Not authorized" in err or "-1743" in err:
+            return None, ("macOS has not granted automation access. System Settings > "
+                          "Privacy & Security > Automation — allow Terminal to control Chrome.")
+        if "-600" in err or "isn't running" in err:
+            return None, "Chrome is not running."
+        if "JavaScript through AppleScript" in err or "-2700" in err:
+            return None, ("Chrome blocks JavaScript from Apple Events. Enable it in "
+                          "Chrome > View > Developer > Allow JavaScript from Apple Events.")
+        return None, err[:300] or "AppleScript failed"
+    return r.stdout.strip(), None
+
+
+def ascript(s):
+    """Escape a string for embedding in an AppleScript literal."""
+    return str(s).replace("\\", "\\\\").replace('"', '\\"')
+
+
+def tab_ref(a):
+    """An AppleScript tab reference: explicit `w i`, else the active tab.
+
+    `index of front window` is NOT the same numbering as positional
+    `window N` once a window is minimised, so we never round-trip through it.
+    """
+    if len(a) >= 2:
+        return "tab %d of window %d" % (int(a[1]), int(a[0]))
+    return "active tab of front window"
+
+
+def js(code, a=(), timeout=90):
+    """Run JS in a tab and return its (string) result."""
+    ref = tab_ref(a)
+    wrapped = "(function(){try{%s}catch(e){return 'ERR:'+e.message}})()" % code
+    out, err = osa('tell application "%s" to execute %s javascript "%s"'
+                   % (APP, ref, ascript(wrapped)), timeout=timeout)
+    if err:
+        return None, err
+    if out and out.startswith("ERR:"):
+        return None, out[4:]
+    return out, None
+
+
+# ------------------------------------------------------------------ reads
+
+def tabs():
+    out, err = osa('''
+    tell application "%s"
+      set r to ""
+      set w to 0
+      repeat with win in windows
+        set w to w + 1
+        set i to 0
+        repeat with t in tabs of win
+          set i to i + 1
+          set r to r & w & "%s" & i & "%s" & (title of t) & "%s" & (URL of t) & "%s"
+        end repeat
+      end repeat
+      return r
+    end tell''' % (APP, SEP, SEP, SEP, REC))
+    if err:
+        return {"error": err}
+    rows = []
+    for rec in (out or "").split(REC):
+        if not rec.strip():
+            continue
+        p = rec.split(SEP)
+        if len(p) >= 4:
+            rows.append({"window": int(p[0]), "index": int(p[1]),
+                         "title": p[2][:120], "url": p[3][:300]})
+    return {"tabs": rows}
+
+
+def find(text):
+    res = tabs()
+    if "error" in res:
+        return res
+    q = text.lower()
+    return {"tabs": [t for t in res["tabs"]
+                     if q in t["title"].lower() or q in t["url"].lower()]}
+
+
+def read(a):
+    out, err = js("return document.title+'\\u001f'+location.href+'\\u001f'+"
+                  "(document.body?document.body.innerText:'')", a)
+    if err:
+        return {"error": err}
+    p = (out or "").split(SEP)
+    if len(p) < 3:
+        return {"error": "could not read that tab"}
+    txt = " ".join(p[2].split())
+    return {"page": {"title": p[0], "url": p[1], "chars": len(txt), "text": txt[:12000]}}
+
+
+def links(a):
+    code = """
+      var out=[], seen={};
+      document.querySelectorAll('a,button,[role=button],[role=listitem],input[type=submit]')
+        .forEach(function(el){
+          var r=el.getBoundingClientRect();
+          if(r.width<4||r.height<4) return;
+          var t=(el.innerText||el.value||el.getAttribute('aria-label')||'').trim()
+                 .replace(/\\s+/g,' ').slice(0,70);
+          if(!t||seen[t]) return; seen[t]=1;
+          out.push(t);
+        });
+      return out.slice(0,60).join('\\u001e');
+    """
+    out, err = js(code, a)
+    if err:
+        return {"error": err}
+    return {"clickable": [x for x in (out or "").split(REC) if x.strip()]}
+
+
+# ------------------------------------------------------------- navigation
+
+def simple(verb, a):
+    ref = tab_ref(a)
+    if verb == "activate":
+        if len(a) >= 2:
+            body = ("set active tab index of window %d to %d\n      activate"
+                    % (int(a[0]), int(a[1])))
+        else:
+            body = "activate"
+    else:
+        body = {"close": "close %s" % ref,
+                "reload": "reload %s" % ref,
+                "back": "tell %s to go back" % ref,
+                "forward": "tell %s to go forward" % ref}[verb]
+    out, err = osa('tell application "%s"\n      %s\n    end tell' % (APP, body))
+    return {"error": err} if err else {"ok": True, "did": verb}
+
+
+def open_url(url):
+    if not url.startswith(("http://", "https://")):
+        url = "https://" + url
+    out, err = osa('''
+    tell application "%s"
+      if (count of windows) = 0 then make new window
+      tell front window to make new tab with properties {URL:"%s"}
+      activate
+      return URL of active tab of front window
+    end tell''' % (APP, ascript(url)))
+    return {"error": err} if err else {"ok": True, "url": out}
+
+
+# ------------------------------------------------------------------ actions
+
+def click(text, a):
+    """Click the first visible element whose label matches `text`."""
+    code = """
+      var want=%s.toLowerCase();
+      var els=document.querySelectorAll('a,button,[role=button],[role=listitem],[role=link],input,span,div');
+      for(var i=0;i<els.length;i++){
+        var el=els[i], r=el.getBoundingClientRect();
+        if(r.width<4||r.height<4) continue;
+        var t=(el.innerText||el.value||el.getAttribute('aria-label')||'').trim().toLowerCase();
+        if(!t||t.length>160) continue;
+        if(t.indexOf(want)!==-1){
+          el.scrollIntoView({block:'center'});
+          el.click();
+          return 'clicked: '+t.slice(0,60);
+        }
+      }
+      return 'NOMATCH';
+    """ % json.dumps(text)
+    out, err = js(code, a)
+    if err:
+        return {"error": err}
+    if out == "NOMATCH":
+        return {"error": "nothing on the page matches %r" % text}
+    return {"ok": True, "did": out}
+
+
+def scroll(where, a):
+    m = {"top": "window.scrollTo(0,0)",
+         "bottom": "window.scrollTo(0,document.body.scrollHeight)",
+         "up": "window.scrollBy(0,-600)",
+         "down": "window.scrollBy(0,600)"}
+    if where in m:
+        body = m[where]
+    else:
+        try:
+            body = "window.scrollBy(0,%d)" % int(where)
+        except ValueError:
+            return {"error": "scroll takes up, down, top, bottom or a pixel count"}
+    out, err = js(body + "; return ''+Math.round(window.scrollY)", a)
+    return {"error": err} if err else {"ok": True, "scrollY": out}
+
+
+def type_text(text, a):
+    """Type into whatever is focused, firing the events frameworks listen for."""
+    code = """
+      var el=document.activeElement;
+      if(!el||el===document.body) return 'NOFOCUS';
+      el.focus();
+      if(el.isContentEditable){
+        document.execCommand('insertText',false,%s);
+      } else {
+        var set=Object.getOwnPropertyDescriptor(el.__proto__,'value').set;
+        set.call(el,(el.value||'')+%s);
+        el.dispatchEvent(new Event('input',{bubbles:true}));
+      }
+      return 'typed';
+    """ % (json.dumps(text), json.dumps(text))
+    out, err = js(code, a)
+    if err:
+        return {"error": err}
+    if out == "NOFOCUS":
+        return {"error": "nothing is focused — click a field first"}
+    return {"ok": True, "typed": text[:60]}
+
+
+def press(key, a):
+    code = """
+      var el=document.activeElement||document.body;
+      ['keydown','keypress','keyup'].forEach(function(type){
+        el.dispatchEvent(new KeyboardEvent(type,{key:%s,code:%s,bubbles:true,cancelable:true}));
+      });
+      return 'pressed';
+    """ % (json.dumps(key), json.dumps(key))
+    out, err = js(code, a)
+    return {"error": err} if err else {"ok": True, "pressed": key}
+
+
+# ---------------------------------------------------------------- whatsapp
+
+def wa_tab():
+    res = find(WA["url"])
+    if "error" in res:
+        return None, res["error"]
+    if not res["tabs"]:
+        return None, "WhatsApp Web is not open. Run: chromectl open web.whatsapp.com"
+    t = res["tabs"][0]
+    return [t["window"], t["index"]], None
+
+
+def wa_chats(n):
+    a, err = wa_tab()
+    if err:
+        return {"error": err}
+    code = """
+      var rows=document.querySelectorAll(%s), out=[];
+      for(var i=0;i<rows.length && out.length<%d;i++){
+        var t=(rows[i].innerText||'').trim().replace(/\\n+/g,' | ').slice(0,140);
+        if(t) out.push(t);
+      }
+      return out.join('\\u001e');
+    """ % (json.dumps(WA["chat_rows"]), int(n))
+    out, err = js(code, a)
+    if err:
+        return {"error": err}
+    rows = [x for x in (out or "").split(REC) if x.strip()]
+    if not rows:
+        return {"error": "no conversations found — WhatsApp may still be loading, "
+                         "or Meta changed the markup (see WA['chat_rows'] in this file)"}
+    return {"chats": rows}
+
+
+def wa_open(name):
+    """Filter via the search box, then click the conversation row matching `name`.
+
+    The sidebar is virtualized — only rows near the current scroll position
+    exist in the DOM — so a name outside that window never matches until the
+    search box filters the list down to it. Typing/clicking also needs the
+    tab actually frontmost, or focus() and execCommand are silent no-ops.
+    """
+    a, err = wa_tab()
+    if err:
+        return None, err
+    simple("activate", a)
+    search_code = """
+      var el=document.querySelector(%s);
+      if(!el) return 'NOBOX';
+      el.focus();
+      var setter=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set;
+      setter.call(el, %s);
+      el.dispatchEvent(new Event('input',{bubbles:true}));
+      return 'ok';
+    """ % (json.dumps(WA["search"]), json.dumps(name))
+    out, err = js(search_code, a)
+    if err:
+        return None, err
+    if out == "NOBOX":
+        return None, "could not find the search box (markup may have changed)"
+    time.sleep(0.6)
+    code = """
+      var want=%s.toLowerCase();
+      var rows=document.querySelectorAll(%s);
+      for(var i=0;i<rows.length;i++){
+        var t=(rows[i].innerText||'').toLowerCase();
+        if(t.indexOf(want)!==-1){ rows[i].click(); return 'opened'; }
+      }
+      return 'NOMATCH';
+    """ % (json.dumps(name), json.dumps(WA["chat_rows"]))
+    out, err = js(code, a)
+    if err:
+        return None, err
+    if out == "NOMATCH":
+        return None, "no conversation matching %r in the visible list" % name
+    time.sleep(1.2)
+
+    # The click can silently fail to switch chats (stale row reference, slow
+    # re-render) leaving whatever was already open still active. Never type
+    # or send into a chat we haven't actually confirmed is the right one.
+    header_code = """
+      var h=document.querySelector('#main header');
+      return h ? h.innerText.toLowerCase() : 'NOHEADER';
+    """
+    hdr, err = js(header_code, a)
+    if err:
+        return None, err
+    if name.lower() not in (hdr or ""):
+        return None, ("opened a chat but the header shows %r, not %r — "
+                       "refusing to send into the wrong conversation"
+                       % ((hdr or "").strip()[:40], name))
+    return a, None
+
+
+def wa_read(name):
+    a, err = wa_open(name)
+    if err:
+        return {"error": err}
+    code = """
+      var ms=document.querySelectorAll(%s), out=[];
+      var start=Math.max(0,ms.length-15);
+      for(var i=start;i<ms.length;i++){
+        var who=ms[i].classList.contains('message-out')?'me':'them';
+        var t=(ms[i].innerText||'').trim().replace(/\\n+/g,' ').slice(0,200);
+        if(t) out.push(who+': '+t);
+      }
+      return out.join('\\u001e');
+    """ % json.dumps(WA["messages"])
+    out, err = js(code, a)
+    if err:
+        return {"error": err}
+    msgs = [x for x in (out or "").split(REC) if x.strip()]
+    return {"chat": name, "messages": msgs} if msgs else \
+           {"error": "opened the chat but found no messages (markup may have changed)"}
+
+
+def wa_send(name, msg):
+    a, err = wa_open(name)
+    if err:
+        return {"error": err}
+    code = """
+      var box=document.querySelector(%s);
+      if(!box) return 'NOBOX';
+      box.focus();
+      document.execCommand('insertText',false,%s);
+      return 'typed';
+    """ % (json.dumps(WA["composer"]), json.dumps(msg))
+    out, err = js(code, a)
+    if err:
+        return {"error": err}
+    if out == "NOBOX":
+        return {"error": "could not find the message box (markup may have changed)"}
+    time.sleep(0.4)
+    r = press("Enter", a)
+    if "error" in r:
+        return r
+    return {"ok": True, "sent_to": name, "message": msg[:120]}
+
+
+# ------------------------------------------------------------------- main
+
+def main():
+    a = sys.argv[1:]
+    if not a:
+        print(__doc__.strip())
+        return 0
+    cmd = a[0]
+    try:
+        if cmd == "tabs":
+            r = tabs()
+        elif cmd == "find":
+            r = find(a[1])
+        elif cmd == "read":
+            r = read(a[1:])
+        elif cmd == "links":
+            r = links(a[1:])
+        elif cmd == "open":
+            r = open_url(a[1])
+        elif cmd in ("activate", "close", "reload", "back", "forward"):
+            r = simple(cmd, a[1:])
+        elif cmd == "click":
+            r = click(a[1], a[2:])
+        elif cmd == "scroll":
+            r = scroll(a[1], a[2:])
+        elif cmd == "type":
+            r = type_text(a[1], a[2:])
+        elif cmd == "press":
+            r = press(a[1], a[2:])
+        elif cmd == "wa":
+            sub = a[1]
+            if sub == "chats":
+                r = wa_chats(a[2] if len(a) > 2 else 12)
+            elif sub == "read":
+                r = wa_read(a[2])
+            elif sub == "send":
+                r = wa_send(a[2], " ".join(a[3:]))
+            else:
+                r = {"error": "wa takes chats, read or send"}
+        else:
+            r = {"error": "unknown command %r" % cmd}
+    except IndexError:
+        r = {"error": "missing argument for %r" % cmd}
+    except ValueError:
+        r = {"error": "window and index must be numbers"}
+
+    print(json.dumps(r, indent=2, ensure_ascii=False))
+    return 1 if "error" in r else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

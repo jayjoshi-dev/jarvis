@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+"""
+mailctl — a narrow, auditable mail surface for Jarvis.
+
+Speaks to Apple Mail (Mail.app) over AppleScript. Mail.app holds the
+credentials in the system Keychain, so Jarvis inherits whatever accounts
+you have already signed into — an M365/Exchange work account and a Gmail
+account sit side by side behind one interface. There is no OAuth app to
+register, no client secret, and no token written to disk.
+
+Why not Outlook: New Outlook for Mac (the Hx engine, 16.9x+) ships an
+AppleScript dictionary whose object model returns nothing. Only Legacy
+Outlook is scriptable. Set MAILCTL_ENGINE=outlook if you switch back.
+
+Deliberately small. The agent gets these verbs and nothing else, rather
+than a blanket "run any AppleScript" grant:
+
+    mailctl accounts
+    mailctl inbox [n]              recent messages, newest first
+    mailctl unread [n]
+    mailctl read <id>              headers + body of one message
+    mailctl search <text> [n]
+    mailctl draft <id> <body>      compose a REPLY, leave it in Drafts
+    mailctl send <id> <body>       compose and SEND  (refuses unless armed)
+
+`send` is refused unless state/mail_send.armed exists. Drafting is always
+allowed: a draft is reversible, a sent mail is not.
+"""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+ARMED = ROOT / "state" / "mail_send.armed"
+ENGINE = os.environ.get("MAILCTL_ENGINE", "mail").lower()
+APP = "Microsoft Outlook" if ENGINE == "outlook" else "Mail"
+SEP, REC = "\x1f", "\x1e"
+
+
+def osa(script, timeout=120):
+    try:
+        r = subprocess.run(["osascript", "-e", script],
+                           capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, f"{APP} did not respond in time"
+    if r.returncode != 0:
+        err = (r.stderr or "").strip()
+        if "Not authorized" in err or "-1743" in err:
+            return None, ("macOS has not granted automation access. System Settings > "
+                          f"Privacy & Security > Automation — allow Terminal to control {APP}.")
+        if "-600" in err or "isn't running" in err:
+            return None, f"{APP} is not running. Open it and try again."
+        return None, err[:300] or "AppleScript failed"
+    return r.stdout.strip(), None
+
+
+def esc(s):
+    return str(s).replace("\\", "\\\\").replace('"', '\\"')
+
+
+def rows(out, fields):
+    got = []
+    for rec in (out or "").split(REC):
+        if not rec.strip():
+            continue
+        p = rec.split(SEP)
+        if len(p) >= len(fields):
+            got.append(dict(zip(fields, p)))
+    return got
+
+
+FIND = """
+      set found to missing value
+      repeat with acct in every account
+        try
+          set box to mailbox "INBOX" of acct
+        on error
+          try
+            set box to inbox of acct
+          on error
+            set box to missing value
+          end try
+        end try
+        if box is not missing value then
+          set msgs to messages of box
+          set lim to count of msgs
+          if lim > %d then set lim to %d
+          repeat with i from 1 to lim
+            set mm to item i of msgs
+            if (id of mm) is %d then
+              set found to mm
+              exit repeat
+            end if
+          end repeat
+        end if
+        if found is not missing value then exit repeat
+      end repeat
+      if found is missing value then return "NOTFOUND"
+"""
+
+SCAN = 400          # how deep to look for an id before giving up
+
+
+def find_block(mid):
+    """Bounded linear scan.
+
+    Mail.app's `whose id is N` raises -1719 on the global inbox and is a
+    slow full-store query elsewhere, so we walk the first SCAN messages of
+    each INBOX instead. Everything the agent acts on was just listed, so it
+    is always near the top.
+    """
+    return FIND % (SCAN, SCAN, int(mid))
+
+
+# ------------------------------------------------------------------ reads
+
+def accounts():
+    out, err = osa(f'''
+    tell application "{APP}"
+      set r to ""
+      repeat with a in every account
+        set ems to ""
+        try
+          repeat with e in email addresses of a
+            set ems to ems & (e as string) & " "
+          end repeat
+        end try
+        set r to r & (name of a) & "{SEP}" & ems & "{SEP}" & ((enabled of a) as string) & "{REC}"
+      end repeat
+      return r
+    end tell''')
+    if err:
+        return {"error": err}
+    accs = rows(out, ["name", "emails", "enabled"])
+    for a in accs:
+        a["emails"] = a["emails"].strip()
+        a["enabled"] = a["enabled"].lower() == "true"
+    if not accs:
+        return {"accounts": [], "error":
+                "No accounts in Mail.app. Add them in System Settings > Internet Accounts."}
+    return {"accounts": accs}
+
+
+def _list(n, only_unread=False):
+    n = int(n)
+    cond = " whose read status is false" if only_unread else ""
+    out, err = osa(f'''
+    tell application "{APP}"
+      set r to ""
+      set k to 0
+      repeat with acct in every account
+        if k >= {n} then exit repeat
+        try
+          set box to mailbox "INBOX" of acct
+        on error
+          try
+            set box to inbox of acct
+          on error
+            set box to missing value
+          end try
+        end try
+        if box is not missing value then
+          set msgs to (messages of box{cond})
+          set total to count of msgs
+          repeat with i from 1 to total
+            if k >= {n} then exit repeat
+            set m to item i of msgs
+            set r to r & (id of m) & "{SEP}" & (sender of m) & "{SEP}" & (subject of m) & "{SEP}" & ((date received of m) as string) & "{SEP}" & ((read status of m) as string) & "{SEP}" & (name of acct) & "{REC}"
+            set k to k + 1
+          end repeat
+        end if
+      end repeat
+      return r
+    end tell''')
+    if err:
+        return {"error": err}
+    got = rows(out, ["id", "from", "subject", "date", "read", "account"])
+    for m in got:
+        m["read"] = m["read"].lower() == "true"
+    return {"messages": got}
+
+
+def read_one(mid):
+    out, err = osa(f'''
+    tell application "{APP}"
+      {find_block(mid)}
+      set m to found
+      set tos to ""
+      try
+        repeat with t in to recipients of m
+          set tos to tos & (address of t) & ", "
+        end repeat
+      end try
+      return (id of m) & "{SEP}" & (sender of m) & "{SEP}" & tos & "{SEP}" & (subject of m) & "{SEP}" & ((date received of m) as string) & "{SEP}" & (content of m)
+    end tell''')
+    if err:
+        return {"error": err}
+    if out == "NOTFOUND":
+        return {"error": f"no message with id {mid}"}
+    p = (out or "").split(SEP)
+    if len(p) < 6:
+        return {"error": "could not parse that message"}
+    return {"message": {"id": p[0], "from": p[1], "to": p[2].rstrip(", "),
+                        "subject": p[3], "date": p[4], "body": p[5][:12000]}}
+
+
+def search(text, n):
+    res = _list(250)
+    if "error" in res:
+        return res
+    q = text.lower()
+    hits = [m for m in res["messages"]
+            if q in m["subject"].lower() or q in m["from"].lower()]
+    return {"messages": hits[:int(n)], "searched": len(res["messages"])}
+
+
+# ------------------------------------------------------------------ writes
+
+def compose(mid, body, do_send):
+    if do_send and not ARMED.exists():
+        return {"error": "Sending is disarmed. Turn on 'Mail: send' in the Jarvis console "
+                         "first. Nothing was drafted or sent."}
+    if not body.strip():
+        return {"error": "refusing to compose an empty reply"}
+    safe = esc(body)
+    verb = "send rep" if do_send else "save rep"
+    out, err = osa(f'''
+    tell application "{APP}"
+      {find_block(mid)}
+      set rep to reply found with opening window without reply to all
+      delay 1
+      tell rep
+        set content to "{safe}" & return & return & content
+      end tell
+      {verb}
+      return "OK"
+    end tell''')
+    if err:
+        return {"error": err}
+    if out == "NOTFOUND":
+        return {"error": f"no message with id {mid}"}
+    return {"ok": True, "sent": bool(do_send),
+            "note": "sent" if do_send
+                    else "saved to Drafts — open Mail and review it before sending"}
+
+
+# ------------------------------------------------------------------- main
+
+def main():
+    a = sys.argv[1:]
+    if not a:
+        print(__doc__.strip())
+        return 0
+    cmd = a[0]
+    try:
+        if cmd == "accounts":
+            r = accounts()
+        elif cmd == "inbox":
+            r = _list(a[1] if len(a) > 1 else 15)
+        elif cmd == "unread":
+            r = _list(a[1] if len(a) > 1 else 15, only_unread=True)
+        elif cmd == "read":
+            r = read_one(a[1])
+        elif cmd == "search":
+            r = search(a[1], a[2] if len(a) > 2 else 15)
+        elif cmd == "draft":
+            r = compose(a[1], " ".join(a[2:]), False)
+        elif cmd == "send":
+            r = compose(a[1], " ".join(a[2:]), True)
+        else:
+            r = {"error": f"unknown command {cmd!r}"}
+    except IndexError:
+        r = {"error": f"missing argument for {cmd!r}"}
+    except ValueError:
+        r = {"error": "message id must be a number"}
+
+    print(json.dumps(r, indent=2, ensure_ascii=False))
+    return 1 if "error" in r else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,9 @@
+# personal runtime state: memory, sessions, logs, models, venv
+state/
+# whisper.cpp source build and Windows prebuilt binaries
+build/
+bin/
+__pycache__/
+*.pyc
+.DS_Store
+ui.png

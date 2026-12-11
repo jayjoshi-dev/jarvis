@@ -1,0 +1,1251 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>JARVIS</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+:root{
+  --void:#05080C; --panel:rgba(14,20,28,.82); --glass:rgba(20,28,38,.7);
+  --line:rgba(120,190,215,.14); --line-hot:rgba(120,210,235,.34);
+  --ink:#DCE9F2; --muted:#7C93A6; --faint:#4A5C6B;
+  --cyan:#4FD6E0; --amber:#F0A845; --violet:#A78BFA; --crit:#FF6B7A;
+  --display:"Chakra Petch",ui-sans-serif,system-ui,sans-serif;
+  --body:"IBM Plex Sans",ui-sans-serif,system-ui,-apple-system,sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0;background:var(--void);color:var(--ink);
+  font-family:var(--body);font-size:13px;overflow:hidden;
+  -webkit-font-smoothing:antialiased;
+}
+#stage{position:fixed;inset:0}
+#graph{display:block;width:100%;height:100%;cursor:grab}
+#graph.drag{cursor:grabbing}
+#graph.pick{cursor:pointer}
+
+.rail{
+  position:fixed;top:14px;bottom:14px;width:244px;z-index:5;
+  display:flex;flex-direction:column;gap:10px;overflow-y:auto;overscroll-behavior:contain;
+}
+.rail.left{left:14px}
+.rail.right{right:14px;width:214px;align-items:stretch}
+.card{
+  background:var(--panel);border:1px solid var(--line);border-radius:9px;
+  backdrop-filter:blur(13px);-webkit-backdrop-filter:blur(13px);flex:none;
+}
+.ch{
+  font-family:var(--mono);font-size:8.5px;letter-spacing:.17em;text-transform:uppercase;
+  color:var(--faint);padding:9px 11px 0;
+}
+.cb{padding:8px 11px 10px}
+
+h1{font-family:var(--display);font-weight:700;font-size:14px;letter-spacing:.08em;
+   text-transform:uppercase;margin:0;color:var(--ink)}
+.tagline{font-family:var(--mono);font-size:9.5px;color:var(--faint);letter-spacing:.04em;margin-top:2px}
+.rootpath{font-family:var(--mono);font-size:9px;color:var(--cyan);opacity:.75;margin-top:5px;
+          overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+
+input.search{
+  width:100%;background:rgba(0,0,0,.4);border:1px solid var(--line);border-radius:6px;
+  color:var(--ink);font-family:var(--body);font-size:12px;padding:7px 9px;
+}
+input.search:focus{outline:none;border-color:var(--cyan)}
+input.search::placeholder{color:var(--faint)}
+
+.inspect{font-size:11.5px;line-height:1.65;color:var(--muted)}
+.inspect .nm{font-family:var(--display);font-weight:600;font-size:13px;letter-spacing:.04em;
+             color:var(--ink);display:block;margin-bottom:3px}
+.inspect .pth{font-family:var(--mono);font-size:9px;color:var(--faint);
+              word-break:break-all;margin-bottom:6px;display:block}
+.inspect .ex{max-height:112px;overflow-y:auto;white-space:pre-wrap;font-size:11px;
+             border-left:2px solid var(--line-hot);padding-left:8px}
+
+.dims{display:flex;gap:4px;margin-top:8px}
+.dim{
+  flex:1;font-family:var(--mono);font-size:8.5px;letter-spacing:.11em;
+  padding:4px 0;border-radius:4px;border:1px solid var(--line);
+  color:var(--faint);background:none;cursor:pointer;
+}
+.dim:hover{border-color:var(--line-hot);color:var(--muted)}
+.dim[aria-pressed=true]{color:var(--cyan);border-color:rgba(79,214,224,.45);background:rgba(79,214,224,.07)}
+.dim:focus-visible{outline:2px solid var(--cyan);outline-offset:1px}
+.nodedel{
+  margin-top:9px;width:100%;background:none;border:1px solid var(--line-hot);
+  border-radius:6px;color:var(--muted);font-family:var(--mono);font-size:9.5px;
+  letter-spacing:.09em;text-transform:uppercase;padding:6px;cursor:pointer;
+}
+.nodedel:hover{border-color:var(--crit);color:var(--crit)}
+.nodedel:focus-visible{outline:2px solid var(--crit);outline-offset:1px}
+.hub{display:flex;align-items:center;gap:7px;padding:3.5px 0;cursor:pointer;font-size:11.5px}
+.hub:hover .hn{color:var(--cyan)}
+.hub .sw{width:6px;height:6px;border-radius:50%;flex:none}
+.hn{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}
+.hc{font-family:var(--mono);font-size:10px;color:var(--faint);font-variant-numeric:tabular-nums}
+
+.slider{display:flex;align-items:center;gap:9px;padding:4px 0}
+.slider label{font-size:11px;color:var(--muted);width:68px;flex:none}
+input[type=range]{flex:1;min-width:0;-webkit-appearance:none;height:3px;border-radius:2px;
+  background:var(--line-hot);outline:none}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:11px;height:11px;
+  border-radius:50%;background:var(--cyan);cursor:pointer;box-shadow:0 0 7px rgba(79,214,224,.6)}
+
+.filt{display:flex;align-items:center;gap:8px;padding:3.5px 0;cursor:pointer;font-size:11.5px;user-select:none}
+.filt.off{opacity:.33}
+.filt .sw{width:7px;height:7px;border-radius:50%;flex:none}
+.filt .fl{flex:1;color:var(--ink)}
+.filt .fc{font-family:var(--mono);font-size:10px;color:var(--faint);font-variant-numeric:tabular-nums}
+
+/* ---- the ring ---- */
+.ringwrap{display:grid;place-items:center;padding:4px 0 2px;position:relative}
+#ring{display:block;width:152px;height:152px}
+.ringtxt{
+  position:absolute;font-family:var(--display);font-weight:700;font-size:13px;
+  letter-spacing:.19em;color:var(--cyan);text-shadow:0 0 16px rgba(79,214,224,.65);
+  pointer-events:none;
+}
+.pills{display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin-top:4px}
+.pill{
+  font:inherit;cursor:default;
+  display:inline-flex;align-items:center;gap:5px;font-family:var(--mono);font-size:8.5px;
+  letter-spacing:.11em;text-transform:uppercase;padding:4px 9px;border-radius:999px;
+  border:1px solid var(--line-hot);color:var(--muted);white-space:nowrap;
+}
+.pill .d{width:5px;height:5px;border-radius:50%;background:var(--faint)}
+.pill.on{color:var(--cyan);border-color:rgba(79,214,224,.45)}
+button.pill{cursor:pointer}
+button.pill:hover{border-color:var(--cyan)}
+button.pill:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+.pill.on .d{background:var(--cyan);box-shadow:0 0 7px var(--cyan)}
+.pill.hot{color:var(--amber);border-color:rgba(240,168,69,.5)}
+.pill.hot .d{background:var(--amber);box-shadow:0 0 7px var(--amber)}
+.modes{display:flex;gap:5px;justify-content:center;margin-top:6px}
+.mode{
+  font-family:var(--mono);font-size:8px;letter-spacing:.13em;padding:3px 8px;border-radius:4px;
+  border:1px solid var(--line);color:var(--faint);background:none;cursor:pointer;
+}
+.mode[aria-pressed=true]{color:var(--cyan);border-color:var(--line-hot)}
+select.dev{
+  width:100%;background:rgba(0,0,0,.45);border:1px solid var(--line);border-radius:6px;
+  color:var(--ink);font-family:var(--mono);font-size:10px;padding:6px 7px;margin-bottom:7px;
+}
+select.dev:focus{outline:none;border-color:var(--cyan)}
+.levelwrap{display:flex;align-items:center;gap:7px}
+.level{flex:1;height:5px;border-radius:3px;background:rgba(0,0,0,.5);overflow:hidden;position:relative}
+.level i{display:block;height:100%;width:0%;border-radius:3px;
+  background:linear-gradient(90deg,var(--cyan),var(--amber));transition:width .07s linear}
+.level.dead i{background:var(--crit)}
+.leveltxt{font-family:var(--mono);font-size:8.5px;color:var(--faint);width:38px;text-align:right;
+  font-variant-numeric:tabular-nums}
+.saying{font-family:var(--mono);font-size:9.5px;color:var(--faint);text-align:center;
+        margin-top:7px;min-height:13px;letter-spacing:.05em}
+
+/* ---- capability switches ---- */
+.sw-row{
+  display:flex;align-items:center;gap:9px;width:100%;
+  background:var(--glass);border:1px solid var(--line);border-radius:7px;
+  padding:9px 11px;margin-bottom:5px;cursor:pointer;color:inherit;font:inherit;text-align:left;
+}
+.sw-row:hover{border-color:var(--line-hot)}
+.sw-row:focus-visible{outline:2px solid var(--cyan);outline-offset:1px}
+.sw-row .nm{flex:1;font-family:var(--display);font-weight:600;font-size:10.5px;
+            letter-spacing:.13em;text-transform:uppercase}
+.sw-row .st{font-family:var(--mono);font-size:9px;letter-spacing:.09em;color:var(--faint)}
+.sw-row[aria-pressed=true]{border-color:rgba(79,214,224,.38);background:rgba(79,214,224,.07)}
+.sw-row[aria-pressed=true] .nm{color:var(--cyan)}
+.sw-row[aria-pressed=true] .st{color:var(--cyan)}
+.sw-row .mt{font-family:var(--mono);font-size:8.5px;color:var(--faint);display:block;
+            text-transform:none;letter-spacing:.02em;font-weight:400;margin-top:1px}
+
+/* ---- command bar ---- */
+.dock{
+  position:fixed;left:50%;transform:translateX(-50%);bottom:18px;z-index:6;
+  display:flex;align-items:center;gap:9px;
+  width:min(820px,calc(100vw - 520px));
+}
+@media (max-width:1240px){.dock{width:calc(100vw - 60px)}}
+@media (max-width:980px){.dock{width:calc(100vw - 32px)}}
+.askbox{
+  display:flex;align-items:center;background:var(--panel);border:1px solid var(--line-hot);
+  border-radius:999px;padding:3px 5px 3px 17px;backdrop-filter:blur(13px);min-width:0;flex:1;
+}
+.askbox:focus-within{border-color:var(--cyan);box-shadow:0 0 0 3px rgba(79,214,224,.1)}
+.askbox input{
+  flex:1;min-width:0;background:none;border:none;outline:none;color:var(--ink);
+  font-family:var(--body);font-size:13px;padding:9px 0;
+}
+.askbox input::placeholder{color:var(--faint)}
+.orb{
+  width:40px;height:40px;border-radius:50%;flex:none;display:grid;place-items:center;
+  background:var(--panel);border:1px solid var(--line);cursor:pointer;color:var(--muted);
+  backdrop-filter:blur(13px);
+}
+.orb:hover{border-color:var(--line-hot);color:var(--ink)}
+.orb:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+.orb svg{width:16px;height:16px;display:block}
+#mic[aria-pressed=true]{border-color:var(--amber);color:var(--amber);background:rgba(240,168,69,.12)}
+#mute[aria-pressed=false]{opacity:.4}
+.orb.go{background:linear-gradient(135deg,var(--cyan),var(--violet));color:#06121A;border-color:transparent}
+.orb:disabled{opacity:.3;cursor:not-allowed}
+
+/* ---- reply + activity ---- */
+.reply{
+  position:fixed;left:50%;transform:translateX(-50%);bottom:74px;z-index:6;
+  max-width:min(700px,calc(100vw - 500px));width:max-content;
+  background:var(--panel);border:1px solid var(--line-hot);border-left:2px solid var(--cyan);
+  border-radius:9px;padding:12px 15px;backdrop-filter:blur(13px);
+  font-size:13.5px;line-height:1.6;white-space:pre-wrap;max-height:230px;overflow-y:auto;
+}
+.reply[hidden]{display:none}
+.reply .lbl{font-family:var(--mono);font-size:8.5px;letter-spacing:.15em;text-transform:uppercase;
+            color:var(--cyan);display:block;margin-bottom:5px}
+
+.log{font-family:var(--mono);font-size:10px;line-height:1.45;max-height:150px;overflow-y:auto;
+     display:flex;flex-direction:column;gap:1px}
+.ev{display:grid;grid-template-columns:40px 1fr;gap:7px;padding:3px 4px;border-radius:4px;
+    border-left:2px solid transparent}
+.ev .ts{color:var(--faint);font-variant-numeric:tabular-nums}
+.ev .mg{color:var(--muted);overflow-wrap:anywhere}
+.ev .mg b{color:var(--ink);font-weight:500}
+.ev.net{border-left-color:var(--violet)} .ev.net .mg b{color:var(--violet)}
+.ev.tool{border-left-color:var(--amber)} .ev.tool .mg b{color:var(--amber)}
+.ev.ok{border-left-color:var(--cyan)} .ev.ok .mg b{color:var(--cyan)}
+.ev.err{border-left-color:var(--crit)} .ev.err .mg b{color:var(--crit)}
+.ev.sys{border-left-color:var(--line-hot)}
+
+.meters{display:grid;grid-template-columns:1fr 1fr 1fr;gap:1px;margin-top:7px;
+        border-top:1px solid var(--line);padding-top:7px}
+.mv{font-family:var(--mono);font-size:13px;font-variant-numeric:tabular-nums;color:var(--ink)}
+.ml{font-family:var(--mono);font-size:7.5px;letter-spacing:.11em;text-transform:uppercase;color:var(--faint)}
+
+.toast{
+  position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:9;
+  background:var(--panel);border:1px solid var(--crit);border-radius:7px;padding:9px 15px;
+  font-family:var(--mono);font-size:11px;color:var(--crit);backdrop-filter:blur(13px);
+}
+.toast[hidden]{display:none}
+.hintbar{
+  position:fixed;left:14px;bottom:14px;z-index:4;font-family:var(--mono);font-size:9px;
+  color:var(--faint);line-height:1.7;letter-spacing:.03em;pointer-events:none;
+}
+@media (max-width:1240px){.rail.left{display:none}.hintbar{display:none}}
+@media (max-width:980px){.rail.right{display:none}}
+::-webkit-scrollbar{width:7px;height:7px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--line-hot);border-radius:4px}
+@media (prefers-reduced-motion:reduce){*{animation-duration:.001ms!important;transition-duration:.001ms!important}}
+</style>
+</head>
+<body>
+
+<div id="stage"><canvas id="graph"></canvas></div>
+
+<!-- ─────────────── LEFT RAIL ─────────────── -->
+<div class="rail left">
+  <div class="card">
+    <div class="cb">
+      <h1>JARVIS</h1>
+      <div class="tagline"><span id="nnodes">0</span> nodes · <span id="nedges">0</span> connections</div>
+      <div class="rootpath" id="rootpath" title="Click to point Jarvis at another folder">—</div>
+      <div class="dims">
+        <button class="dim" id="d3" aria-pressed="true">3D</button>
+        <button class="dim" id="d2" aria-pressed="false">2D</button>
+        <button class="dim" id="dspin" aria-pressed="true" title="Auto-orbit">ORBIT</button>
+        <button class="dim" id="dreset" title="Reset view">RESET</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card"><div class="cb">
+    <input class="search" id="search" placeholder="Search the brain…" autocomplete="off">
+  </div></div>
+
+  <div class="card">
+    <div class="ch">Inspector</div>
+    <div class="cb"><div class="inspect" id="inspect">
+      Click a node to focus it — only that node and its connections stay lit, and its text appears here. Shift-click a second node to trace the path between them.
+    </div></div>
+  </div>
+
+  <div class="card">
+    <div class="ch">Top hubs</div>
+    <div class="cb" id="hubs"></div>
+  </div>
+
+  <div class="card">
+    <div class="ch">Forces</div>
+    <div class="cb">
+      <div class="slider"><label for="repel">Repel</label><input type="range" id="repel" min="200" max="4000" value="2100"></div>
+      <div class="slider"><label for="linklen">Link length</label><input type="range" id="linklen" min="20" max="190" value="105"></div>
+      <div class="slider"><label for="labels">Labels</label><input type="range" id="labels" min="0" max="30" value="7"></div>
+      <div class="slider"><label for="depth">Depth</label><input type="range" id="depth" min="400" max="3000" value="1150"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ─────────────── RIGHT RAIL ─────────────── -->
+<div class="rail right">
+  <div class="card">
+    <div class="ch">Filter</div>
+    <div class="cb" id="filters"></div>
+  </div>
+
+  <div class="card">
+    <div class="cb">
+      <div class="ringwrap">
+        <canvas id="ring" width="348" height="348"></canvas>
+        <div class="ringtxt">J.A.R.V.I.S.</div>
+      </div>
+      <div class="pills">
+        <span class="pill" id="p-state"><span class="d"></span><span id="t-state">standby</span></span>
+        <button class="pill" id="p-model" title="Click to cycle · or say \u201cchange brain to opus\u201d"><span class="d"></span><span id="t-model">…</span></button>
+      </div>
+      <div class="modes">
+        <button class="mode" id="m-ring" aria-pressed="true">RING</button>
+        <button class="mode" id="m-orbit" aria-pressed="false">ORBIT</button>
+        <button class="mode" id="m-calm" aria-pressed="false">CALM</button>
+      </div>
+      <div class="saying" id="saying">standing by…</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="ch">Microphone</div>
+    <div class="cb">
+      <select class="dev" id="devsel" aria-label="Microphone input device"></select>
+      <div class="levelwrap">
+        <div class="level" id="levelbar"><i></i></div>
+        <span class="leveltxt" id="leveltxt">—</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="ch">Capabilities</div>
+    <div class="cb" id="caps"></div>
+  </div>
+
+  <div class="card">
+    <div class="ch">What Jarvis is doing</div>
+    <div class="cb">
+      <div class="log" id="log"></div>
+      <div class="meters">
+        <div><div class="mv" id="m-turns">0</div><div class="ml">Turns</div></div>
+        <div><div class="mv" id="m-ms">—</div><div class="ml">Last</div></div>
+        <div><div class="mv" id="m-tok">0</div><div class="ml">Tokens</div></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ─────────────── CENTRE ─────────────── -->
+<div class="reply" id="reply" hidden><span class="lbl">Jarvis</span><span id="replytext"></span></div>
+
+<div class="dock">
+  <button class="orb" id="mic" aria-pressed="false" title="Listen (hold space)">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+      <rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg>
+  </button>
+  <div class="askbox">
+    <input id="ask" placeholder='Ask · "what did I write about X" · "open my calendar" · "good morning"' autocomplete="off">
+  </div>
+  <button class="orb" id="mute" aria-pressed="true" title="Spoken replies">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M11 5 6 9H3v6h3l5 4V5z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/></svg>
+  </button>
+  <button class="orb" id="refresh" title="Re-index the brain">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/></svg>
+  </button>
+  <button class="orb go" id="send" title="Send">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m5 12 14 0M13 6l6 6-6 6"/></svg>
+  </button>
+  <button class="orb" id="stop" title="Stop" disabled>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>
+  </button>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+<div class="hintbar">drag = orbit · shift-drag = pan · scroll = zoom · click = focus · shift-click = trace · space = talk</div>
+
+<script>
+(() => {
+"use strict";
+const $ = id => document.getElementById(id);
+const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/* ══════════════ activity log ══════════════ */
+const logEl = $("log");
+const clock = () => new Date().toTimeString().slice(3,8);
+function log(kind, html){
+  const r = document.createElement("div"); r.className = "ev " + kind;
+  r.innerHTML = `<span class="ts">${clock()}</span><span class="mg">${html}</span>`;
+  logEl.append(r); logEl.scrollTop = logEl.scrollHeight;
+  while (logEl.children.length > 140) logEl.firstChild.remove();
+}
+let toastT;
+function toast(msg){
+  const t = $("toast"); t.textContent = msg; t.hidden = false;
+  clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 5200);
+}
+
+/* ══════════════ graph ══════════════ */
+const cv = $("graph"), g = cv.getContext("2d");
+let W=0, H=0, DPR=1;
+let NODES=[], EDGES=[], ADJ=new Map(), COLOR={}, hidden=new Set();
+let focusId=null, pathSet=null, hoverId=null, query="";
+let cam={px:0,py:0,z:1,yaw:.5,pitch:-.25}, drag=null, moved=0;
+let MODE3D=true, spin3d=0.0012, FOCAL=1150;
+let REPEL=2100, LINKLEN=105, LABELN=7;
+
+function resize(){
+  DPR = Math.min(devicePixelRatio||1, 2);
+  const r = cv.getBoundingClientRect();
+  W=r.width; H=r.height;
+  cv.width=W*DPR; cv.height=H*DPR;
+  g.setTransform(DPR,0,0,DPR,0,0);
+}
+addEventListener("resize", resize); resize();
+
+/* Perspective projection. In 2D the depth term collapses to 1, so the same
+   path serves both modes and every hit-test stays correct. */
+function project(p){
+  if (!MODE3D){
+    return { x: p.x*cam.z + W/2 + cam.px, y: p.y*cam.z + H/2 + cam.py, k: 1, d: 0 };
+  }
+  const cy=Math.cos(cam.yaw), sy=Math.sin(cam.yaw);
+  const cp=Math.cos(cam.pitch), sp=Math.sin(cam.pitch);
+  const z = p.z || 0;
+  const xr =  p.x*cy - z*sy;
+  const zr =  p.x*sy + z*cy;
+  const yr =  p.y*cp - zr*sp;
+  const d  =  p.y*sp + zr*cp;          // depth, +ve = further away
+  const k  =  FOCAL / (FOCAL + d);     // perspective divide
+  return { x: xr*cam.z*k + W/2 + cam.px, y: yr*cam.z*k + H/2 + cam.py, k, d };
+}
+const toScreen = (wx,wy,wz) => project({x:wx, y:wy, z:wz||0});
+
+function ingest(data){
+  COLOR = {}; (data.categories||[]).forEach(c => COLOR[c.id]=c.color);
+  const R = Math.min(W,H)*0.34 || 260;
+  const N = Math.max(1, (data.nodes||[]).length);
+  NODES = (data.nodes||[]).map((n,i) => {
+    // Fibonacci sphere — an even shell, so the sim unfolds in 3D not a disc
+    const t = (i + .5) / N;
+    const phi = Math.acos(1 - 2*t), th = Math.PI * (1 + Math.sqrt(5)) * i;
+    const rr = R * (0.45 + 0.55*Math.cbrt(t));
+    return {...n,
+      x: Math.cos(th)*Math.sin(phi)*rr,
+      y: Math.sin(th)*Math.sin(phi)*rr,
+      z: Math.cos(phi)*rr,
+      vx:0, vy:0, vz:0,
+      r: 2.4 + Math.sqrt(n.size||1)*1.5};
+  });
+  const byId = new Map(NODES.map(n=>[n.id,n]));
+  EDGES = (data.edges||[]).map(e=>({a:byId.get(e.s), b:byId.get(e.t)})).filter(e=>e.a&&e.b);
+  ADJ = new Map(NODES.map(n=>[n.id,[]]));
+  for (const e of EDGES){ ADJ.get(e.a.id).push(e.b.id); ADJ.get(e.b.id).push(e.a.id); }
+
+  $("nnodes").textContent = NODES.length;
+  $("nedges").textContent = EDGES.length;
+  $("rootpath").textContent = data.root || "";
+  $("rootpath").title = data.root || "";
+
+  // filters
+  const f = $("filters"); f.textContent = "";
+  for (const c of (data.categories||[])){
+    const row = document.createElement("div");
+    row.className = "filt" + (hidden.has(c.id) ? " off" : "");
+    row.innerHTML = `<span class="sw" style="background:${c.color}"></span>
+      <span class="fl">${c.label}</span><span class="fc">${c.n}</span>`;
+    row.onclick = () => {
+      hidden.has(c.id) ? hidden.delete(c.id) : hidden.add(c.id);
+      row.classList.toggle("off");
+    };
+    f.append(row);
+  }
+  // hubs
+  const h = $("hubs"); h.textContent = "";
+  for (const hub of (data.hubs||[])){
+    const row = document.createElement("div");
+    row.className = "hub";
+    row.innerHTML = `<span class="sw" style="background:${COLOR[hub.cat]||"#888"}"></span>
+      <span class="hn">${hub.label}</span><span class="hc">${hub.n}</span>`;
+    row.onclick = () => { setFocus(hub.id); centreOn(hub.id); };
+    h.append(row);
+  }
+}
+
+/* physics — Barnes-Hut would be overkill at this scale; a capped O(n²) pass
+   with a grid cutoff keeps a few hundred nodes at 60fps. */
+function step(){
+  const n = NODES.length; if (!n) return;
+  const cut = 230;
+  for (let i=0;i<n;i++){
+    const a = NODES[i];
+    for (let j=i+1;j<n;j++){
+      const b = NODES[j];
+      let dx=a.x-b.x, dy=a.y-b.y, dz=(a.z||0)-(b.z||0);
+      let d2=dx*dx+dy*dy+dz*dz;
+      if (d2 > cut*cut || d2 === 0) continue;
+      const d = Math.sqrt(d2);
+      const f = REPEL / (d2 + 60);
+      const fx = dx/d*f, fy = dy/d*f, fz = dz/d*f;
+      a.vx += fx; a.vy += fy; a.vz += fz;
+      b.vx -= fx; b.vy -= fy; b.vz -= fz;
+    }
+  }
+  for (const e of EDGES){
+    const dx=e.b.x-e.a.x, dy=e.b.y-e.a.y, dz=(e.b.z||0)-(e.a.z||0);
+    const d = Math.hypot(dx,dy,dz)||1;
+    const f = (d - LINKLEN) * 0.011;
+    const fx = dx/d*f, fy = dy/d*f, fz = dz/d*f;
+    e.a.vx += fx; e.a.vy += fy; e.a.vz += fz;
+    e.b.vx -= fx; e.b.vy -= fy; e.b.vz -= fz;
+  }
+  const cl = v => Math.max(-18, Math.min(18, v));
+  for (const p of NODES){
+    p.vx -= p.x*0.0022; p.vy -= p.y*0.0022; p.vz -= (p.z||0)*0.0022;
+    p.vx *= 0.82; p.vy *= 0.82; p.vz *= 0.82;
+    p.x += cl(p.vx); p.y += cl(p.vy);
+    if (MODE3D) p.z = (p.z||0) + cl(p.vz);
+    else p.z = (p.z||0) * 0.90;              // flatten when switching to 2D
+  }
+}
+
+function litSet(){
+  if (pathSet) return pathSet;
+  if (!focusId) return null;
+  const s = new Set([focusId]);
+  for (const id of (ADJ.get(focusId)||[])) s.add(id);
+  return s;
+}
+
+function draw(){
+  g.clearRect(0,0,W,H);
+  const lit = litSet();
+  const q = query.trim().toLowerCase();
+
+  // project once per frame; everything downstream reuses it
+  const P = new Map();
+  for (const p of NODES){
+    if (hidden.has(p.cat)) continue;
+    P.set(p.id, project(p));
+  }
+
+  // depth cue: things further away get smaller, dimmer and bluer
+  const fade = d => {
+    if (!MODE3D) return 1;
+    return Math.max(.18, Math.min(1, 1 - (d + 320) / 1500));
+  };
+
+  // edges first, behind everything
+  for (const e of EDGES){
+    if (hidden.has(e.a.cat) || hidden.has(e.b.cat)) continue;
+    const A = P.get(e.a.id), B = P.get(e.b.id);
+    if (!A || !B) continue;
+    if ((A.x<-60&&B.x<-60)||(A.x>W+60&&B.x>W+60)||(A.y<-60&&B.y<-60)||(A.y>H+60&&B.y>H+60)) continue;
+    const on = !lit || (lit.has(e.a.id) && lit.has(e.b.id));
+    const f = fade((A.d + B.d) / 2);
+    g.strokeStyle = on ? `rgba(110,200,220,${.26*f})` : `rgba(90,130,150,${.05*f})`;
+    g.lineWidth = (on ? .9 : .5) * (MODE3D ? Math.max(.5, (A.k+B.k)/2) : 1);
+    g.beginPath(); g.moveTo(A.x,A.y); g.lineTo(B.x,B.y); g.stroke();
+  }
+
+  // nodes painted far-to-near so nearer ones occlude
+  const order = [];
+  for (const p of NODES){
+    const S = P.get(p.id);
+    if (!S) continue;
+    if (S.x<-40||S.x>W+40||S.y<-40||S.y>H+40) continue;
+    order.push([p,S]);
+  }
+  order.sort((a,b) => b[1].d - a[1].d);
+
+  const labelled = [];
+  for (const [p,S] of order){
+    const on = !lit || lit.has(p.id);
+    const hit = q && p.label.toLowerCase().includes(q);
+    const f = fade(S.d);
+    const r = p.r * Math.max(.55, Math.min(cam.z,1.9)) * (MODE3D ? S.k : 1);
+    g.globalAlpha = (on ? 1 : .16) * f;
+
+    if (p.live){
+      const age = (Date.now()/1000 - (p.seen||0));
+      const fresh = Math.max(0, 1 - age/900);
+      g.beginPath(); g.arc(S.x,S.y,r+3.5*S.k+fresh*3*S.k,0,6.283);
+      g.fillStyle = (COLOR[p.cat]||"#8AA") + "22"; g.fill();
+      g.beginPath(); g.arc(S.x,S.y,r+2.2*S.k,0,6.283);
+      g.strokeStyle = (COLOR[p.cat]||"#8AA") + (fresh > .05 ? "cc" : "55");
+      g.lineWidth = 1.2; g.stroke();
+    }
+
+    // a touch of specular on the near side reads as a sphere, not a disc
+    if (MODE3D && r > 2.2){
+      const gl = g.createRadialGradient(S.x-r*.35, S.y-r*.35, r*.1, S.x, S.y, r);
+      gl.addColorStop(0, "#FFFFFF");
+      gl.addColorStop(.45, COLOR[p.cat] || "#8AA");
+      gl.addColorStop(1, "#0A1016");
+      g.fillStyle = gl;
+    } else {
+      g.fillStyle = COLOR[p.cat] || "#8AA";
+    }
+    g.beginPath(); g.arc(S.x,S.y,r,0,6.283); g.fill();
+
+    if (hit || p.id===focusId || p.id===hoverId){
+      g.globalAlpha = 1;
+      g.strokeStyle = p.id===focusId ? "#FFF" : (hit ? "#F0A845" : "rgba(255,255,255,.8)");
+      g.lineWidth = 1.7; g.stroke();
+    }
+    g.globalAlpha = 1;
+    if (on && (p.live || p.deg >= LABELN || p.id===focusId || p.id===hoverId || hit))
+      labelled.push([p,S,r,f]);
+  }
+
+  // labels last, nearest drawn over furthest
+  // nearest first, so when two labels collide the closer one survives
+  labelled.sort((a,b) => a[1].d - b[1].d);
+  g.textAlign = "center"; g.textBaseline = "top";
+  const taken = [];
+  const clash = (x,y,w,h) => taken.some(b =>
+    x < b.x+b.w && x+w > b.x && y < b.y+b.h && y+h > b.y);
+
+  for (const [p,S,r,f] of labelled){
+    if (taken.length > 90) break;
+    const size = Math.max(8, 10.5 * (MODE3D ? Math.min(1.25, S.k) : 1));
+    g.font = `500 ${size.toFixed(1)}px "IBM Plex Sans",system-ui,sans-serif`;
+    const t = p.label.length > 30 ? p.label.slice(0,29) + "\u2026" : p.label;
+    const w = g.measureText(t).width + 6, h = size + 2.5;
+    const x = S.x - w/2, y = S.y + r + 2;
+    const must = p.id===focusId || p.id===hoverId;
+    if (!must && clash(x,y,w,h)) continue;      // let the nearer label own it
+    taken.push({x,y,w,h});
+    g.globalAlpha = Math.max(.3, f);
+    g.fillStyle = "rgba(5,8,12,.72)";
+    g.fillRect(x, y, w, h);
+    g.fillStyle = p.id===focusId ? "#FFF" : "rgba(220,233,242,.92)";
+    g.fillText(t, S.x, S.y+r+3);
+  }
+  g.globalAlpha = 1;
+}
+
+let acc = 0;
+function tick(){
+  if (!reduce){
+    step();
+    if (MODE3D && !drag && spin3d) cam.yaw += spin3d;
+  }
+  draw(); drawRing();
+  requestAnimationFrame(tick);
+}
+
+/* ── interaction ── */
+function nodeAt(sx,sy){
+  let best=null, bd=16*16;
+  for (const p of NODES){
+    if (hidden.has(p.cat)) continue;
+    const S = project(p);
+    const d = (S.x-sx)**2 + (S.y-sy)**2;
+    // prefer the nearer node when two overlap on screen
+    if (d < bd || (d < bd*1.6 && best && S.d < project(best).d)){ bd=Math.min(bd,d); best=p; }
+  }
+  return best;
+}
+function centreOn(id){
+  const p = NODES.find(n=>n.id===id); if (!p) return;
+  const S = project(p);
+  cam.px += W/2 - S.x; cam.py += H/2 - S.y;
+  cam.z = Math.max(cam.z, 1.15);
+}
+async function setFocus(id, shift){
+  if (shift && focusId && id && focusId !== id){
+    // BFS shortest path between the two
+    const prev = new Map([[focusId,null]]), qq=[focusId];
+    while (qq.length){
+      const cur = qq.shift();
+      if (cur === id) break;
+      for (const nb of (ADJ.get(cur)||[])) if (!prev.has(nb)){ prev.set(nb,cur); qq.push(nb); }
+    }
+    if (prev.has(id)){
+      const s=new Set(); let c=id;
+      while (c){ s.add(c); c=prev.get(c); }
+      pathSet = s;
+      log("sys", `Path traced — <b>${s.size}</b> hops`);
+      renderInspector(NODES.find(n=>n.id===id), `Path of ${s.size} nodes from the focused node.`);
+      return;
+    }
+    toast("No path between those two");
+    return;
+  }
+  pathSet = null; focusId = id;
+  const p = NODES.find(n=>n.id===id);
+  renderInspector(p);
+  if (p && p.path){
+    try{
+      const r = await fetch("/api/node?path=" + encodeURIComponent(p.path));
+      const d = await r.json();
+      if (d.text) renderInspector(p, d.text.slice(0,1400));
+    }catch(_){}
+  }
+}
+function renderInspector(p, body){
+  const el = $("inspect");
+  if (!p){
+    el.textContent = "Click a node to focus it — only that node and its connections stay lit, and its text appears here. Shift-click a second node to trace the path between them.";
+    return;
+  }
+  el.innerHTML = "";
+  const nm = document.createElement("span"); nm.className="nm"; nm.textContent = p.label;
+  el.append(nm);
+  if (p.path){ const s=document.createElement("span"); s.className="pth"; s.textContent=p.path; el.append(s); }
+  const meta = document.createElement("div");
+  meta.textContent = `${p.cat} · ${p.deg} connection${p.deg===1?"":"s"}`;
+  el.append(meta);
+  const txt = body || p.excerpt;
+  if (txt){ const e=document.createElement("div"); e.className="ex"; e.textContent=txt; el.append(e); }
+  if (p.live){
+    const b = document.createElement("button");
+    b.className = "nodedel"; b.type = "button"; b.textContent = "Remove this node";
+    b.onclick = async () => {
+      await fetch("/api/node/remove", {method:"POST", headers:{"Content-Type":"application/json"},
+                                        body: JSON.stringify({label: p.label})});
+      log("ok", `Node <b>- ${p.label}</b>`);
+      focusId = null; renderInspector(null); loadGraph();
+    };
+    el.append(b);
+  }
+}
+
+cv.addEventListener("mousedown", e => { drag={x:e.clientX,y:e.clientY}; moved=0; cv.classList.add("drag"); });
+addEventListener("mouseup", e => {
+  cv.classList.remove("drag");
+  if (drag && moved < 5){
+    const r = cv.getBoundingClientRect();
+    const p = nodeAt(e.clientX-r.left, e.clientY-r.top);
+    setFocus(p ? p.id : null, e.shiftKey);
+  }
+  drag = null;
+});
+addEventListener("mousemove", e => {
+  const r = cv.getBoundingClientRect();
+  if (drag){
+    moved += Math.abs(e.movementX)+Math.abs(e.movementY);
+    if (MODE3D && !e.shiftKey){
+      cam.yaw   += e.movementX * 0.006;
+      cam.pitch += e.movementY * 0.006;
+      cam.pitch = Math.max(-1.45, Math.min(1.45, cam.pitch));
+    } else {
+      cam.px += e.movementX; cam.py += e.movementY;
+    }
+    return;
+  }
+  const p = nodeAt(e.clientX-r.left, e.clientY-r.top);
+  hoverId = p ? p.id : null;
+  cv.classList.toggle("pick", !!p);
+});
+cv.addEventListener("wheel", e => {
+  e.preventDefault();
+  cam.z = Math.max(.18, Math.min(5, cam.z * (e.deltaY < 0 ? 1.1 : 1/1.1)));
+}, {passive:false});
+
+$("repel").oninput   = e => REPEL = +e.target.value;
+$("linklen").oninput = e => LINKLEN = +e.target.value;
+$("labels").oninput  = e => LABELN = +e.target.value;
+$("depth").oninput   = e => FOCAL = +e.target.value;
+
+function setMode(three){
+  MODE3D = three;
+  $("d3").setAttribute("aria-pressed", String(three));
+  $("d2").setAttribute("aria-pressed", String(!three));
+  $("dspin").disabled = !three;
+  log("sys", `View <b>${three ? "3D" : "2D"}</b>`);
+}
+$("d3").onclick = () => setMode(true);
+$("d2").onclick = () => setMode(false);
+$("dspin").onclick = () => {
+  spin3d = spin3d ? 0 : 0.0012;
+  $("dspin").setAttribute("aria-pressed", String(!!spin3d));
+};
+$("dreset").onclick = () => {
+  cam.px = 0; cam.py = 0; cam.z = 1; cam.yaw = .5; cam.pitch = -.25;
+};
+$("search").oninput  = e => {
+  query = e.target.value;
+  const q = query.trim().toLowerCase();
+  if (q.length > 1){
+    const hit = NODES.find(n => n.label.toLowerCase().includes(q));
+    if (hit) centreOn(hit.id);
+  }
+};
+$("rootpath").onclick = async () => {
+  const p = prompt("Point Jarvis at a folder to map:", $("rootpath").textContent);
+  if (!p) return;
+  const r = await fetch("/api/brain", {method:"POST", headers:{"Content-Type":"application/json"},
+                                        body: JSON.stringify({root:p})});
+  const d = await r.json();
+  if (d.error) return toast(d.error);
+  log("sys", `Brain root → <b>${d.root}</b>`);
+  loadGraph();
+};
+$("refresh").onclick = () => { log("sys","Re-indexing the brain…"); loadGraph(); };
+
+async function loadGraph(keepView){
+  try{
+    const prev = new Map(NODES.map(n => [n.id, {x:n.x, y:n.y}]));
+    const r = await fetch("/api/graph");
+    const d = await r.json();
+    if (d.error){ toast(d.error); return; }
+    ingest(d);
+    if (keepView !== false){
+      for (const n of NODES){ const o = prev.get(n.id); if (o){ n.x = o.x; n.y = o.y; } }
+    }
+    log("ok", `Brain mapped — <b>${d.nodes.length}</b> nodes, <b>${d.edges.length}</b> links`);
+  }catch(e){ toast("Could not reach the local server"); }
+}
+
+/* ══════════════ the ring ══════════════ */
+const rc = $("ring").getContext("2d");
+let STATE = "idle", ringE = 0, spin = 0;
+const RING_COL = { idle:"#4FD6E0", listen:"#F0A845", think:"#A78BFA", speak:"#4FD6E0", err:"#FF6B7A" };
+let ringMode = "ring";
+
+function drawRing(){
+  const S = 348, c = S/2;
+  rc.clearRect(0,0,S,S);
+  const target = STATE==="idle" ? .18 : STATE==="listen" ? .72 : STATE==="think" ? 1 : .85;
+  ringE += (target - ringE) * .06;
+  if (!reduce) spin += STATE==="think" ? .022 : STATE==="listen" ? .009 : .0035;
+  const col = RING_COL[STATE] || "#4FD6E0";
+  const rgb = col === "#F0A845" ? "240,168,69" : col === "#A78BFA" ? "167,139,250"
+            : col === "#FF6B7A" ? "255,107,122" : "79,214,224";
+
+  if (ringMode !== "calm"){
+    // outer tick ring
+    const ticks = 72;
+    for (let i=0;i<ticks;i++){
+      const a = (i/ticks)*6.283 + spin*.35;
+      const on = (i % 6 === 0);
+      const r1 = 162, r2 = on ? 150 : 156;
+      rc.beginPath();
+      rc.moveTo(c+Math.cos(a)*r1, c+Math.sin(a)*r1);
+      rc.lineTo(c+Math.cos(a)*r2, c+Math.sin(a)*r2);
+      rc.strokeStyle = `rgba(${rgb},${on ? .5 : .2 + ringE*.2})`;
+      rc.lineWidth = on ? 2 : 1;
+      rc.stroke();
+    }
+    // sweeping arc
+    rc.beginPath();
+    rc.arc(c,c,138, spin*1.5, spin*1.5 + 1.1 + ringE*1.5);
+    rc.strokeStyle = col; rc.lineWidth = 3.4;
+    rc.shadowBlur = 18; rc.shadowColor = col;
+    rc.stroke(); rc.shadowBlur = 0;
+    // counter arc
+    rc.beginPath();
+    rc.arc(c,c,120, -spin*2.1, -spin*2.1 + .7);
+    rc.strokeStyle = `rgba(${rgb},.6)`; rc.lineWidth = 2;
+    rc.stroke();
+  }
+
+  // steady rings
+  for (const [rad,al] of [[150,.22],[128,.15],[104,.3],[76,.12]]){
+    rc.beginPath(); rc.arc(c,c,rad,0,6.283);
+    rc.strokeStyle = `rgba(${rgb},${al})`; rc.lineWidth = 1; rc.stroke();
+  }
+  // dotted inner
+  rc.setLineDash([2,7]);
+  rc.beginPath(); rc.arc(c,c,90, 0, 6.283);
+  rc.strokeStyle = `rgba(${rgb},.42)`; rc.lineWidth = 1.4;
+  rc.stroke(); rc.setLineDash([]);
+
+  if (ringMode === "orbit"){
+    for (let i=0;i<7;i++){
+      const a = spin*2.4 + i*.897;
+      const rr = 62 + (i%3)*17;
+      rc.beginPath(); rc.arc(c+Math.cos(a)*rr, c+Math.sin(a)*rr, 2.4+ringE*1.6, 0, 6.283);
+      rc.fillStyle = col; rc.fill();
+    }
+  }
+
+  // core glow
+  const gl = rc.createRadialGradient(c,c,0,c,c,78);
+  gl.addColorStop(0, `rgba(${rgb},${.06+ringE*.2})`);
+  gl.addColorStop(1, "rgba(0,0,0,0)");
+  rc.fillStyle = gl; rc.beginPath(); rc.arc(c,c,78,0,6.283); rc.fill();
+}
+
+for (const [id,m] of [["m-ring","ring"],["m-orbit","orbit"],["m-calm","calm"]]){
+  $(id).onclick = () => {
+    ringMode = m;
+    for (const x of ["m-ring","m-orbit","m-calm"]) $(x).setAttribute("aria-pressed", String($(x).id===id));
+  };
+}
+
+const SAY = { idle:"standing by…", listen:"listening…", think:"thinking…", speak:"speaking…", err:"interrupted" };
+function setState(s){
+  STATE = s;
+  $("saying").textContent = SAY[s] || "";
+  const p = $("p-state");
+  p.className = "pill " + (s==="listen" ? "hot" : s==="idle" ? "" : "on");
+  $("t-state").textContent = s === "idle" ? "standby" : s;
+}
+
+/* ══════════════ capabilities ══════════════ */
+const ICON = {
+  globe:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18 15 15 0 0 1 0-18z"/>',
+  disk:'<path d="M4 7c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3z"/><path d="M4 7v10c0 1.7 3.6 3 8 3s8-1.3 8-3V7"/>',
+  brain:'<path d="M12 4a3 3 0 0 0-3 3v10a3 3 0 0 0 6 0V7a3 3 0 0 0-3-3z"/><path d="M9 8H7a3 3 0 0 0 0 6h2M15 8h2a3 3 0 0 1 0 6h-2"/>',
+  cmd:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/>',
+  cal:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+  wave:'<path d="M3 12h3l3-7 4 14 3-7h5"/>',
+  term:'<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m6 9 3 3-3 3M12 15h5"/>'
+};
+async function loadCaps(){
+  const r = await fetch("/api/state"); const d = await r.json();
+  BRAINS = d.brains || [];
+  setModelPill(d.model);
+  $("m-turns").textContent = d.turns;
+  const box = $("caps"); box.textContent = "";
+  for (const c of d.connectors){
+    const b = document.createElement("button");
+    b.className = "sw-row"; b.type = "button";
+    b.setAttribute("aria-pressed", String(c.on));
+    b.innerHTML = `<span class="nm">${c.name}<span class="mt">${c.meta}</span></span>
+                   <span class="st">${c.on ? "on" : "off"}</span>`;
+    b.onclick = async () => {
+      const next = b.getAttribute("aria-pressed") !== "true";
+      const res = await fetch("/api/connectors", {method:"POST",
+        headers:{"Content-Type":"application/json"}, body: JSON.stringify({id:c.id, on:next})});
+      const out = await res.json();
+      if (out.error) return toast(out.error);
+      b.setAttribute("aria-pressed", String(next));
+      b.querySelector(".st").textContent = next ? "on" : "off";
+      log("sys", `<b>${c.name}</b> ${next ? "enabled" : "disabled"} — ${out.tools.length} tools live`);
+    };
+    box.append(b);
+  }
+  sttOK = !!d.stt;
+  if (!d.claude) toast("claude CLI not found — the brain cannot start");
+  if (!sttOK){ $("mic").disabled = true; log("err","Local speech <b>unavailable</b> — no whisper model"); }
+  else log("ok", `Speech <b>local</b> — ${d.stt_model}`);
+  log(d.claude ? "ok" : "err", d.claude
+    ? `Brain ready — <b>${d.model}</b> · session ${d.session}`
+    : "claude CLI <b>missing</b> from PATH");
+}
+
+/* ══════════════ brain selection ══════════════ */
+let BRAINS = [];
+function setModelPill(id){
+  $("t-model").textContent = id;
+  $("p-model").className = "pill on";
+  BRAINS = BRAINS.map(b => ({...b, on: b.id === id}));
+}
+$("p-model").onclick = async () => {
+  if (!BRAINS.length) return;
+  const i = BRAINS.findIndex(b => b.on);
+  const next = BRAINS[(i + 1) % BRAINS.length];
+  const r = await fetch("/api/model", {method:"POST", headers:{"Content-Type":"application/json"},
+                                        body: JSON.stringify({id: next.id})});
+  const d = await r.json();
+  if (d.error) return toast(d.error);
+  setModelPill(d.model);
+  log("ok", `Brain → <b>${d.say}</b> — ${next.note}`);
+};
+
+/* ══════════════ ask ══════════════ */
+const askEl = $("ask"), replyEl = $("reply"), replyTx = $("replytext");
+let es = null, turns = 0, speakOn = true;
+
+$("mute").onclick = () => {
+  speakOn = !speakOn;
+  $("mute").setAttribute("aria-pressed", String(speakOn));
+  if (!speakOn) fetch("/api/hush", {method:"POST"});
+};
+
+async function ask(text){
+  text = (text||"").trim(); if (!text) return;
+  askEl.value = "";
+  replyEl.hidden = false; replyTx.textContent = "";
+  setState("think");
+  $("send").disabled = true; $("stop").disabled = false;
+  log("net", `<b>→</b> ${text.slice(0,54)}${text.length>54?"…":""}`);
+
+  const ctl = new AbortController();
+  $("stop").onclick = () => { ctl.abort(); fetch("/api/hush",{method:"POST"}); };
+
+  let acc = "";
+  try{
+    const res = await fetch("/api/ask", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({text, speak: speakOn}), signal: ctl.signal
+    });
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    let buf = "";
+    while (true){
+      const {value, done} = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, {stream:true});
+      const frames = buf.split("\n\n"); buf = frames.pop();
+      for (const f of frames){
+        const mE = f.match(/^event: (.+)$/m), mD = f.match(/^data: (.+)$/m);
+        if (!mE || !mD) continue;
+        let d; try { d = JSON.parse(mD[1]); } catch(_){ continue; }
+        const kind = mE[1];
+
+        if (kind === "delta"){
+          acc += d.text; replyTx.textContent = acc;
+          replyEl.scrollTop = replyEl.scrollHeight;
+        } else if (kind === "tool"){
+          log("tool", `<b>${d.name}</b> ${d.detail||""}`);
+        } else if (kind === "status"){
+          if (d.phase === "spawn") log("net", `Spawned — turn <b>${d.turn}</b> · ${d.tools.length} tools`);
+        } else if (kind === "log"){
+          log(d.kind||"sys", d.message);
+        } else if (kind === "filler"){
+          log("sys", `<b>"${d.text}"</b> · ${d.at}s`);
+          $("saying").textContent = d.text.toLowerCase();
+        } else if (kind === "graph"){
+          loadGraph(true);
+        } else if (kind === "node"){
+          log("ok", `Node <b>${d.action === "add" ? "+" : "-"} ${d.label}</b> · ${d.cat}`);
+          clearTimeout(window.__gt);
+          window.__gt = setTimeout(() => loadGraph(true), 900);
+        } else if (kind === "model"){
+          setModelPill(d.id);
+        } else if (kind === "limit"){
+          if (d.status && d.status !== "allowed") toast(`Rate limit: ${d.status} (${d.window})`);
+        } else if (kind === "result"){
+          $("m-ms").textContent = (d.ms/1000).toFixed(1) + "s";
+          $("m-tok").textContent = ((d.in||0)+(d.out||0)).toLocaleString();
+          log("ok", `Done in <b>${(d.ms/1000).toFixed(1)}s</b> · ${d.out} out${d.cache_read?` · ${d.cache_read} cached`:""}`);
+        } else if (kind === "final"){
+          if (d.local) $("m-ms").textContent = "local";
+          if (d.text){
+            replyTx.textContent = d.text;
+            if (!d.local) $("m-turns").textContent = ++turns;
+            if (speakOn) fetch("/api/say", {method:"POST", headers:{"Content-Type":"application/json"},
+                                            body: JSON.stringify({text:d.text})});
+            setState(speakOn ? "speak" : "idle");
+            setTimeout(() => { if (STATE==="speak") setState("idle"); },
+                       Math.min(28000, 900 + d.text.length*58));
+          } else setState("idle");
+        } else if (kind === "error"){
+          log("err", `<b>${d.message}</b>`); toast(d.message); setState("err");
+          setTimeout(()=>setState("idle"), 2600);
+        }
+      }
+    }
+  }catch(e){
+    if (e.name === "AbortError"){ log("sys","<b>Stopped</b>"); }
+    else { log("err", `<b>${e.message}</b>`); toast(e.message); }
+    setState("idle");
+  }finally{
+    $("send").disabled = false; $("stop").disabled = true;
+  }
+}
+$("send").onclick = () => ask(askEl.value);
+askEl.addEventListener("keydown", e => { if (e.key === "Enter") ask(askEl.value); });
+
+/* ══════════════ voice in — local whisper.cpp ══════════════ */
+/* Audio is recorded here, POSTed to the local server, and transcribed by
+   whisper.cpp on this machine. Nothing is sent to any speech service. */
+
+/* Virtual/loopback devices report as inputs but carry no microphone signal.
+   Chrome often defaults to one when they are installed, which looks exactly
+   like a broken mic: a live stream encoding pure silence. */
+const VIRTUAL = /blackhole|loopback|soundflower|aggregate|teams audio|zoom|obs|vb-?cable|multi-output/i;
+
+let mediaRec = null, chunks = [], hearing = false, sttOK = false, vadTimer = null;
+let devId = localStorage.getItem("jarvis.mic") || "";
+let monStream = null, monCtx = null, monRAF = 0, livePeak = 0;
+
+async function listMics(){
+  try{
+    // labels only populate once permission has been granted at least once
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "audioinput");
+    const sel = $("devsel"); sel.textContent = "";
+    if (!devs.length){
+      sel.innerHTML = '<option>no input devices</option>';
+      return;
+    }
+    const real = devs.filter(d => !VIRTUAL.test(d.label));
+    if (!devId || !devs.some(d => d.deviceId === devId)){
+      const builtin = real.find(d => /macbook|built-?in|internal/i.test(d.label)) || real[0] || devs[0];
+      devId = builtin.deviceId;
+      localStorage.setItem("jarvis.mic", devId);
+    }
+    for (const d of devs){
+      const o = document.createElement("option");
+      o.value = d.deviceId;
+      const virt = VIRTUAL.test(d.label);
+      o.textContent = (virt ? "⚠ " : "") + (d.label || "Input " + d.deviceId.slice(0,6));
+      o.selected = d.deviceId === devId;
+      sel.append(o);
+    }
+    const chosen = devs.find(d => d.deviceId === devId);
+    if (chosen && VIRTUAL.test(chosen.label))
+      toast("That input is a virtual device — it will record silence");
+  }catch(e){ log("err", `Device list failed: <b>${e.name}</b>`); }
+}
+
+$("devsel").onchange = async e => {
+  devId = e.target.value;
+  localStorage.setItem("jarvis.mic", devId);
+  log("sys", `Mic → <b>${e.target.selectedOptions[0].textContent.replace("⚠ ","")}</b>`);
+  startMonitor();
+};
+
+const micConstraints = () => ({
+  audio: Object.assign(
+    { echoCancellation:true, noiseSuppression:true, autoGainControl:true },
+    devId ? { deviceId: { exact: devId } } : {}
+  )
+});
+
+/* A always-on level meter: you can see whether the chosen device carries
+   signal before you ever try to speak to it. */
+async function startMonitor(){
+  stopMonitor();
+  try{
+    monStream = await navigator.mediaDevices.getUserMedia(micConstraints());
+    await listMics();                       // labels appear after permission
+    monCtx = new AudioContext();
+    const src = monCtx.createMediaStreamSource(monStream);
+    const an = monCtx.createAnalyser(); an.fftSize = 512;
+    src.connect(an);
+    const buf = new Uint8Array(an.frequencyBinCount);
+    const bar = $("levelbar"), fill = bar.querySelector("i"), txt = $("leveltxt");
+    let sinceSignal = 0;
+    const loop = () => {
+      an.getByteTimeDomainData(buf);
+      let peak = 0;
+      for (const v of buf) peak = Math.max(peak, Math.abs(v - 128));
+      livePeak = peak;
+      const pct = Math.min(100, (peak / 60) * 100);
+      fill.style.width = pct.toFixed(0) + "%";
+      txt.textContent = peak > 1 ? peak.toFixed(0) : "—";
+      sinceSignal = peak > 3 ? 0 : sinceSignal + 1;
+      bar.classList.toggle("dead", sinceSignal > 260);   // ~4s of pure flatline
+      monRAF = requestAnimationFrame(loop);
+    };
+    loop();
+    log("ok", "Mic monitor <b>live</b> — watch the level while you speak");
+  }catch(e){
+    log("err", `Mic unavailable: <b>${e.name}</b>`);
+    if (e.name === "NotAllowedError") toast("Microphone permission denied for this page");
+  }
+}
+function stopMonitor(){
+  cancelAnimationFrame(monRAF);
+  if (monCtx) { monCtx.close().catch(()=>{}); monCtx = null; }
+  if (monStream) { monStream.getTracks().forEach(t=>t.stop()); monStream = null; }
+}
+
+/* whisper invents these on silence — never forward them to the brain */
+const GHOSTS = /^(you|thank you\.?|thanks for watching\.?|bye\.?|\.|,|♪+|\[.*\])$/i;
+
+async function startListening(){
+  if (hearing) return;
+  try{
+    const stream = await navigator.mediaDevices.getUserMedia(micConstraints());
+    const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus"
+               : MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm"
+               : MediaRecorder.isTypeSupported("audio/mp4") ? "audio/mp4" : "";
+    mediaRec = new MediaRecorder(stream, mime ? {mimeType:mime} : undefined);
+    chunks = [];
+    let peakSeen = 0;
+
+    mediaRec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+    mediaRec.onstop = async () => {
+      stream.getTracks().forEach(t => t.stop());
+      hearing = false;
+      $("mic").setAttribute("aria-pressed","false");
+      const blob = new Blob(chunks, {type: mediaRec.mimeType});
+
+      if (peakSeen < 4){
+        const d = $("devsel").selectedOptions[0];
+        log("err", `Silent input — peak <b>${peakSeen.toFixed(0)}</b> on ${d ? d.textContent.replace("⚠ ","") : "this device"}`);
+        toast("That microphone is producing no sound — pick another above");
+        setState("idle"); return;
+      }
+      if (blob.size < 2000){ log("sys","Too short to transcribe"); setState("idle"); return; }
+
+      setState("think");
+      $("saying").textContent = "transcribing…";
+      log("sys", `Transcribing <b>${(blob.size/1024).toFixed(0)}kb</b> · peak ${peakSeen.toFixed(0)} …`);
+      try{
+        const r = await fetch("/api/listen", {
+          method:"POST",
+          headers:{"Content-Type":"application/octet-stream","X-Audio-Type":mediaRec.mimeType},
+          body: blob
+        });
+        const d = await r.json();
+        if (d.error){ log("err", `Whisper: <b>${d.error}</b>`); toast(d.error); setState("idle"); return; }
+        const text = (d.text||"").trim();
+        if (!text || GHOSTS.test(text)){
+          log("sys", `No speech in that clip${text?` (heard only "${text}")`:""}`);
+          setState("idle"); return;
+        }
+        log("ok", `Heard <b>"${text.slice(0,52)}"</b> · ${d.ms}ms local`);
+        askEl.value = text;
+        ask(text);
+      }catch(e){ log("err", `Transcribe failed: <b>${e.message}</b>`); setState("idle"); }
+    };
+
+    // VAD off the recording stream itself, and remember the loudest moment
+    const ac = new AudioContext();
+    const src = ac.createMediaStreamSource(stream);
+    const an = ac.createAnalyser(); an.fftSize = 512;
+    src.connect(an);
+    const buf = new Uint8Array(an.frequencyBinCount);
+    let quiet = 0, spoke = false;
+    const poll = setInterval(() => {
+      if (!hearing){ clearInterval(poll); ac.close().catch(()=>{}); return; }
+      an.getByteTimeDomainData(buf);
+      let peak = 0;
+      for (const v of buf) peak = Math.max(peak, Math.abs(v - 128));
+      if (peak > peakSeen) peakSeen = peak;
+      if (peak > 6){ spoke = true; quiet = 0; }
+      else if (spoke && ++quiet > 16){ clearInterval(poll); ac.close().catch(()=>{}); stopListening(); }
+    }, 100);
+
+    mediaRec.start(250);                       // flush chunks as we go
+    hearing = true;
+    $("mic").setAttribute("aria-pressed","true");
+    setState("listen");
+    log("sys", "Mic <b>open</b> — speak, it stops on silence");
+    clearTimeout(vadTimer);
+    vadTimer = setTimeout(() => { if (hearing) stopListening(); }, 25000);
+  }catch(e){
+    log("err", `Mic blocked: <b>${e.name}</b>`);
+    toast(e.name === "NotAllowedError" ? "Microphone permission denied" : "No microphone available");
+    setState("idle");
+  }
+}
+function stopListening(){
+  clearTimeout(vadTimer);
+  if (mediaRec && mediaRec.state !== "inactive") mediaRec.stop();
+}
+$("mic").onclick = () => { hearing ? stopListening() : (fetch("/api/hush",{method:"POST"}), startListening()); };
+addEventListener("keydown", e => {
+  if (e.code === "Space" && e.target.tagName !== "INPUT"){ e.preventDefault(); if (!hearing) startListening(); }
+});
+addEventListener("keyup", e => {
+  if (e.code === "Space" && e.target.tagName !== "INPUT" && hearing) stopListening();
+});
+navigator.mediaDevices?.addEventListener?.("devicechange", listMics);
+
+/* ══════════════ boot ══════════════ */
+log("sys", "Console <b>online</b>");
+setState("idle");
+loadCaps().catch(()=>toast("Local server unreachable"));
+listMics().then(startMonitor);
+loadGraph();
+tick();
+})();
+</script>
+</body>
+</html>
